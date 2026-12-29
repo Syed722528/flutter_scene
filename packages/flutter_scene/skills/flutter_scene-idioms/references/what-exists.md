@@ -604,6 +604,12 @@ Two model-loading paths, do not conflate:
   registry, onReload, applyStageTo}) -> Future<Node>`. `sourcePath` is the SOURCE path relative to
   the package root (e.g. `'assets/level.glb'`), NOT a generated name. Companions:
   `loadSceneSubtree`, `releaseScene`, `clearSceneTemplateCache`.
+- Large worlds: place prefabs with `LoadPolicy.lazy` and add
+  `SubtreeStreamingComponent({required loadDistance, unloadMargin, maxConcurrentLoads = 2, loader,
+  viewpoints, boundsOf, onLoaded, onUnloading, onLoadError})` (from `fscene.dart`) to a node above
+  them. It loads each near the camera and unloads it behind. Distance is to the placeholder's origin
+  unless `boundsOf` gives its local box. A world built in memory passes a `loader` that calls
+  `loadSubtree`.
 - Runtime glTF (no hook, parses every load): `Node.fromGlbAsset(assetPath)`,
   `Node.fromGlbBytes(bytes)`, `Node.fromGltfBytes(gltfJson, {required resolveUri})`. Each synthesizes
   a root node. A GLB whose images sit beside it by relative URI needs `resolveUri` too, or they bind a

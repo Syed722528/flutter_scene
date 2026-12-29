@@ -25,6 +25,7 @@ import 'package:scene3d/src/geometry/joint_palette.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene3d/src/light.dart' show ShadowCastingMode;
 import 'package:scene3d/src/material/material.dart';
+import 'package:scene3d/src/node.dart' show Node;
 import 'package:scene3d/src/render/bvh.dart';
 import 'package:scene3d/src/render/custom_render_pass.dart';
 import 'package:scene3d/src/render/instance_packing.dart'
@@ -834,6 +835,31 @@ class RenderScene {
   void removeSemanticsComponent(Object component) {
     semanticsComponents.remove(component);
     semanticsComponentsChanged.value++;
+  }
+
+  /// The mounted lazy prefab placeholders, for a `SubtreeStreamingComponent` to
+  /// load and unload.
+  Iterable<Node> get lazyPlaceholders => _lazyPlaceholders;
+  final Set<Node> _lazyPlaceholders = {};
+
+  /// Changes when [lazyPlaceholders] does, or when which component streams them
+  /// may have.
+  int get lazyPlaceholdersRevision => _lazyPlaceholdersRevision;
+  int _lazyPlaceholdersRevision = 0;
+
+  /// Advances [lazyPlaceholdersRevision].
+  void markLazyPlaceholdersChanged() => _lazyPlaceholdersRevision++;
+
+  /// Registers a lazy placeholder. Called when the node mounts.
+  void addLazyPlaceholder(Node placeholder) {
+    _lazyPlaceholders.add(placeholder);
+    markLazyPlaceholdersChanged();
+  }
+
+  /// Unregisters a lazy placeholder. Called when the node unmounts.
+  void removeLazyPlaceholder(Node placeholder) {
+    _lazyPlaceholders.remove(placeholder);
+    markLazyPlaceholdersChanged();
   }
 
   /// Unregisters [light]. Called when its owning node unmounts.

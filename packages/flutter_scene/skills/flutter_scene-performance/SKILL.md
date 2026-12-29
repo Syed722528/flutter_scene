@@ -1,6 +1,6 @@
 ---
 name: flutter_scene-performance
-version: 10
+version: 11
 description: Make a flutter_scene app hit frame budget. Use whenever a scene janks, stutters, or drops frames, or when the ask is to make it faster or run on mobile or web, because code-driven scenes are reliably slow and the fix depends on which thread is over budget, not on a guessed poly count.
 ---
 
@@ -47,6 +47,8 @@ Apply top-down. Each step lists the real API. Do the measured-over-budget thread
 5. **Texture and material consolidation** (raster thread). Fewer distinct textures and materials means fewer state changes and binds per frame. `TextureAtlas` (with `generateSolidColorAtlasPixels` for placeholders) packs many tiles into one texture so one material covers them all; share a single `Material` instance across many nodes instead of constructing one per node; use `MaterialsVariantsComponent` to switch a model between named material sets rather than duplicating materials.
 
 6. **Static shadows** (raster thread). `Node.shadowStatic = true` promises a caster's geometry, material coverage, and world transform will not change while mounted, so the engine renders it into cached shadow-map tiles reused across frames instead of re-encoding every caster every frame. A large static world becomes dramatically cheaper to shadow. Flag only genuinely static content; a static node that moves shows stale shadows until its render item re-registers.
+
+7. **Streaming** (both threads, and memory). For a world larger than the view distance, split it into prefabs placed with `LoadPolicy.lazy` and add `SubtreeStreamingComponent(loadDistance:)` above them, so only what is near the camera is loaded, ticked, and culled. Lower `loadDistance` on weak devices, and match it with fog so content does not pop in. Content is built on the UI thread as it arrives, so keep each prefab small and `maxConcurrentLoads` low.
 
 ## First-draw pipeline stalls (the other kind of slow)
 

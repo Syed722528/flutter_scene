@@ -86,3 +86,5 @@ export 'src/fscene/realize/stage.dart' show realizeStage, serializeStage;
 export 'src/fscene/realize/views.dart' show realizeViews, serializeViews;
 export 'src/fscene/stream/stream.dart'
     show loadSubtree, unloadSubtree, isLazySubtree, isSubtreeLoaded;
+export 'src/fscene/stream/subtree_streaming_component.dart'
+    show SubtreeLoader, SubtreeStreamingComponent;

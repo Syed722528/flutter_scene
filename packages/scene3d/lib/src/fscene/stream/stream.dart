@@ -3,8 +3,8 @@
 /// A prefab instance authored with `LoadPolicy.lazy` survives composition and
 /// realizes as a lightweight placeholder ([lazyInstanceOf] is set, the node has
 /// no content). [loadSubtree] instantiates the prefab under the placeholder
-/// when needed; [unloadSubtree] detaches it again. A spatial auto-streamer
-/// (load/unload by camera distance) can be built on top of these.
+/// when needed; [unloadSubtree] detaches it again. `SubtreeStreamingComponent`
+/// drives both by distance from the camera.
 library;
 
 import 'package:scene_core/src/base/foundation.dart';
@@ -51,6 +51,8 @@ Future<void> loadSubtree(
     registry: registry,
     bundle: bundle,
   );
+  // Another load of this placeholder finished first.
+  if (node.children.isNotEmpty) return;
   for (final child in List<Node>.of(realized.children)) {
     realized.remove(child);
     node.add(child);

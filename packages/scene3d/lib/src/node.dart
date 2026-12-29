@@ -13,6 +13,8 @@ import 'package:scene3d/src/camera.dart';
 import 'package:scene3d/src/components/component.dart';
 import 'package:scene3d/src/components/instanced_mesh_component.dart';
 import 'package:scene3d/src/components/mesh_component.dart';
+import 'package:scene3d/src/fscene/realize/lazy_subtree.dart'
+    show lazyInstanceOf;
 import 'package:scene3d/src/geometry/mesh_data.dart';
 import 'package:scene3d/src/geometry/morph_targets.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
@@ -925,6 +927,7 @@ base class Node implements SceneGraph {
 
   void _mount(RenderScene renderScene) {
     _renderScene = renderScene;
+    if (lazyInstanceOf(this) != null) renderScene.addLazyPlaceholder(this);
     _visitMutable(_components, (component) => component.mount());
     _visitMutable(children, (child) => child._mount(renderScene));
   }
@@ -932,6 +935,7 @@ base class Node implements SceneGraph {
   void _unmount() {
     _visitMutable(children, (child) => child._unmount());
     _visitMutable(_components, (component) => component.unmount());
+    if (lazyInstanceOf(this) != null) _renderScene?.removeLazyPlaceholder(this);
     _renderScene = null;
   }
 
