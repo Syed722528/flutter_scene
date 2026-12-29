@@ -115,6 +115,9 @@ class _Loader {
   final Map<String, int> counts = {};
   Object? error;
 
+  /// Reads of the prefabs' animations.
+  int composed = 0;
+
   /// Held until completed, if set.
   Completer<void>? gate;
 
@@ -122,7 +125,27 @@ class _Loader {
     counts[ref.key] = (counts[ref.key] ?? 0) + 1;
     await gate?.future;
     if (error case final error?) throw error;
-    return _prefab();
+    return _WatchedDocument(_prefab(), () => composed++);
+  }
+}
+
+/// A copy of a document that tells when its animations are read, as composing
+/// does.
+class _WatchedDocument extends SceneDocument {
+  _WatchedDocument(SceneDocument source, this.onRead)
+    : super(documentId: source.documentId) {
+    nodes.addAll(source.nodes);
+    roots.addAll(source.roots);
+    resources.addAll(source.resources);
+    payloads.addAll(source.payloads);
+  }
+
+  final void Function() onRead;
+
+  @override
+  Map<LocalId, AnimationSpec> get animations {
+    onRead();
+    return super.animations;
   }
 }
 
@@ -326,6 +349,14 @@ void main() {
       test('goes on with a second caller without a budget', () async {
         expect(await prepare(_placeholder('box')), isNotNull);
         expect(loader.counts, {'box': 1});
+      });
+
+      test('composes in the turn a budget gives', () async {
+        expect(loader.composed, 0);
+        stopped.release();
+        // Without a pause, or the budget could not tell what it took.
+        expect(loader.composed, greaterThan(0));
+        await first;
       });
 
       test('goes on when the first caller is unmounted', () async {
@@ -558,7 +589,7 @@ class _StoppedBudget extends StreamingBudget {
   @override
   Future<void> nextFrame() {
     if (_isReleased) return Future.value();
-    final completer = Completer<void>();
+    final completer = Completer<void>.sync();
     waiting.add(completer);
     return completer.future;
   }
@@ -566,10 +597,11 @@ class _StoppedBudget extends StreamingBudget {
   @override
   void release() {
     _isReleased = true;
-    for (final completer in waiting) {
+    final released = [...waiting];
+    waiting.clear();
+    for (final completer in released) {
       completer.complete();
     }
-    waiting.clear();
   }
 }
 

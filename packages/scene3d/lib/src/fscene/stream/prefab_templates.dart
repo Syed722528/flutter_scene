@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 
 import 'package:collection/collection.dart' show DeepCollectionEquality;
+import 'package:meta/meta.dart' show internal;
 import 'package:scene/scene.dart';
 import 'package:scene_core/src/base/assets.dart';
 
@@ -107,6 +108,7 @@ class PrefabTemplates {
   /// Marks the prefab of [template] as edited, for [isSubtreeContentStale].
   ///
   /// Does nothing and returns false if it was built after the last [clear].
+  @internal
   bool markStale(PrefabTemplate template) {
     final prefab = template._prefab;
     if (prefab.generation == _generation) return false;
@@ -170,18 +172,19 @@ class _Prefab {
     AsyncPrefabLoader load,
     AssetSource bundle,
   ) async {
-    // Lets the first caller's budget join before anything asks for it.
-    await null;
+    final unread = [host];
+    while (unread.isNotEmpty) {
+      for (final node in unread.removeLast().nodes.values) {
+        final instance = node.instance;
+        if (instance == null || instance.load == LoadPolicy.lazy) continue;
+        final source = instance.source;
+        if (documents.containsKey(source.key)) continue;
+        unread.add(documents[source.key] = await load(source));
+      }
+    }
     final budget = _budget!;
-    final composed = await composeSceneAsync(
-      host,
-      load: (ref) async {
-        documents[ref.key] = await load(ref);
-        // Composing follows the last load without a pause.
-        if (budget.isSpent) await budget.nextFrame();
-        return documents[ref.key]!;
-      },
-    );
+    if (budget.isSpent) await budget.nextFrame();
+    final composed = _compose(host);
     final resources = ResourceRealizer(composed, bundle: bundle);
     await resources.preload(budget: budget);
     _first = PrefabTemplate._(this, composed, resources);
@@ -204,7 +207,7 @@ class _Prefab {
     if (template != null) return template;
 
     _templates.removeWhere((_, template) => template.target == null);
-    final composed = composeScene(host, resolve: (ref) => documents[ref.key]!);
+    final composed = _compose(host);
     template = PrefabTemplate._(
       this,
       composed,
@@ -215,6 +218,9 @@ class _Prefab {
     _templates[delta] = WeakReference(template);
     return template;
   }
+
+  SceneDocument _compose(SceneDocument host) =>
+      composeScene(host, resolve: (ref) => documents[ref.key]!);
 
   /// A document with [instance] alone at identity. The placeholder already
   /// carries the placement, and the realized content inherits the placeholder's
@@ -252,10 +258,11 @@ class _SharedBudget extends StreamingBudget {
   void join(StreamingBudget? budget) {
     if (budget == null) {
       _isUnlimited = true;
-      for (final waiter in _waiting) {
+      final waiting = [..._waiting];
+      _waiting.clear();
+      for (final waiter in waiting) {
         waiter.complete();
       }
-      _waiting.clear();
     } else if (!_budgets.contains(budget)) {
       _budgets.add(budget);
       for (final waiter in _waiting) {
@@ -271,7 +278,8 @@ class _SharedBudget extends StreamingBudget {
   @override
   Future<void> nextFrame() {
     if (_isUnlimited) return Future.value();
-    final waiter = Completer<void>();
+    // Synchronous, so that the work runs in the turn its budget gives it.
+    final waiter = Completer<void>.sync();
     _waiting.add(waiter);
     for (final budget in _budgets) {
       _resumeWith(budget, waiter);
