@@ -7,6 +7,8 @@ import 'dart:async';
 import 'package:flutter_scene/fscene.dart';
 import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
+import 'package:scene3d/src/fscene/stream/prefab_templates.dart';
+// ignore: implementation_imports
 import 'package:scene3d/src/render/render_scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
@@ -39,6 +41,10 @@ class _World {
   final List<String> started = [];
   final Map<String, Completer<void>> _running = {};
 
+  /// What the loads built, in order.
+  final List<SubtreeContent> built = [];
+  PrefabTemplates templates = PrefabTemplates();
+
   /// The content a load attaches.
   SceneDocument Function() content = () {
     final document = SceneDocument();
@@ -50,7 +56,13 @@ class _World {
     final placeholder = request.placeholder;
     started.add(placeholder.name);
     await (_running[placeholder.name] = Completer<void>()).future;
-    return prepareSubtree(placeholder, load: (_) async => content());
+    final built = await prepareSubtree(
+      placeholder,
+      load: (_) async => content(),
+      templates: templates,
+    );
+    this.built.add(built!);
+    return built;
   }
 
   SubtreeStreamingComponent stream({
@@ -183,6 +195,23 @@ void main() {
     await world.moveTo(16);
     await world.moveTo(26);
     expect(streaming.loadedCount, 0);
+  });
+
+  test('content edited while it waits to be shown loads again', () async {
+    final world = _World([0]);
+    final streaming = world.stream(loadDistance: 20, showDistance: 10);
+    world.root.addComponent(streaming);
+    await world.mount();
+    await world.moveTo(18);
+    await world.settle(streaming);
+
+    world.templates.clear();
+    world.templates.markStale(world.built.single.keepAlive! as PrefabTemplate);
+    await world.frame();
+    expect(world.started, ['0.0', '0.0']);
+    await world.settle(streaming);
+    await world.moveTo(9);
+    expect(world.cell(0).children.single, same(world.built.last.nodes.single));
   });
 
   test('loads ahead of a moving viewpoint, by one load distance', () async {

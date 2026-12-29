@@ -5,6 +5,7 @@ import 'package:scene_core/src/base/foundation.dart';
 import 'package:vector_math/vector_math.dart';
 
 import 'package:scene3d/src/components/component.dart';
+import 'package:scene3d/src/fscene/stream/prefab_templates.dart';
 import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
 import 'package:scene3d/src/fscene/stream/streaming_focus.dart';
 import 'package:scene3d/src/fscene/stream/subtree_content.dart';
@@ -297,6 +298,10 @@ class SubtreeStreamingComponent extends Component {
       entry.extent.update(entry.node);
       if (entry.syncWithNode()) {
         standIns?.setContentShown(entry.node, entry.state == _State.shown);
+      }
+      if (entry.state == _State.ready &&
+          isSubtreeContentStale(entry.content!)) {
+        entry.drop();
       }
       final distance = _focus.distanceTo(entry.extent);
       final reach = _focus.reachOf(entry.extent, distance);
