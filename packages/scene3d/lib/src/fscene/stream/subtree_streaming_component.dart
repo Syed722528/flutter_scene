@@ -266,6 +266,8 @@ class SubtreeStreamingComponent extends Component {
   void update(double deltaSeconds) {
     _time += deltaSeconds;
     budget.beginFrame();
+    // Work that just resumed may have ended in a callback that removed this.
+    if (!isMounted) return;
     final scene = node.internalRenderScene!;
     if (_revision != scene.lazyPlaceholdersRevision) {
       _revision = scene.lazyPlaceholdersRevision;
@@ -391,7 +393,7 @@ class SubtreeStreamingComponent extends Component {
       // False when the app loaded it in the meantime, which is as good.
       await attachSubtree(entry.node, content, budget: budget);
       entry.state = _State.shown;
-      entry.isEmpty = entry.node.children.isEmpty;
+      entry.isEmpty = content.nodes.isEmpty;
       if (isMounted && entry.node.internalRenderScene != null) {
         standIns?.setContentShown(entry.node, true);
         onShown?.call(entry.node);
