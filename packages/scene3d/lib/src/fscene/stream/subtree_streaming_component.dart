@@ -276,6 +276,7 @@ class SubtreeStreamingComponent extends Component {
     _focus.update(_readViewpoints(scene), deltaSeconds);
     if (_focus.isEmpty) {
       _upToDate = false;
+      standIns?.update(_focus);
       return;
     }
 

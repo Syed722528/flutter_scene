@@ -64,3 +64,13 @@ python3 -m http.server -d build/web 8000
 ```
 
 `background=0` drops the gradient and `hud=0` drops the HUD. Add `--wasm` for Skwasm, and `--dart-define=flutter_scene.webgpu=true` (with `flutter_scene_webgpu: true` under the workspace pubspec's `hooks: user_defines:` for both `scene3d` and `stress_bench`, as `tools/webgpu_smoke/opt_in.sh` does for the smoke app) for WebGPU.
+
+## World streaming benchmark
+
+`lib/streaming_bench.dart` flies a camera over a grid of cells that a `SubtreeStreamingComponent` loads and unloads. Each cell is a lazy prefab in its own `.fsceneb` with about 50,000 vertices and two 1024 by 1024 textures. It reports a `BENCH_JSON` line with frame timings, `stall` (how long the UI thread was busy without a break, which includes loading between frames), `missingCellSeconds` (how long cells within half the load distance were not shown), and resident memory.
+
+```sh
+flutter run -d macos --profile --enable-flutter-gpu -t lib/streaming_bench.dart
+```
+
+Set `bench.side`, `bench.prefabs`, `bench.speed`, `bench.distance`, and `bench.frames` with `--dart-define`. Keep the window in front: a covered window gets no frames.
