@@ -13,6 +13,7 @@ import '../fscene/realize/resource_realizer.dart';
 import '../fscene/realize/stage.dart';
 import '../fscene/reload/reload.dart';
 import '../fscene/source/source_scene_loader.dart';
+import '../fscene/stream/prefab_templates.dart';
 import '../fscene/stream/stream.dart' as stream;
 import '../fscene/stream/streaming_budget.dart';
 import '../fscene/stream/subtree_content.dart';
@@ -51,17 +52,72 @@ Expando<Future<SceneRegistry>> _sceneRegistries = Expando(
 );
 
 /// Evicts every cached manifest-backed scene registry so a subsequent load
-/// re-reads the bundle manifest.
+/// re-reads the bundle manifest, and every streamed prefab along with it.
+///
+/// A hot reload starts with this. Only placeholders that still exist notice an
+/// edited prefab, so one that outlived its placeholders cannot be trusted.
 @internal
 void clearSceneRegistryCache() {
   _sceneRegistries = Expando('flutter_scene scene registries');
+  _subtreeTemplates.clear();
 }
 
-/// Tracked dependency sets of streamed lazy subtrees, keyed by placeholder
-/// node, so repeated loads refresh the registration instead of duplicating it.
-final Expando<Set<String>> _streamedDependencies = Expando(
-  'fscene streamed subtree dependencies',
+/// What streamed lazy subtrees of the same prefab share, by asset key (or
+/// source key, in source-direct mode). Holds nothing itself, see
+/// [PrefabTemplates].
+final PrefabTemplates _subtreeTemplates = PrefabTemplates();
+
+/// The asset keys each streamed prefab document was read from. A subtree built
+/// from a shared template reads nothing, and learns what it depends on here.
+final Expando<Set<String>> _documentAssets = Expando(
+  'fscene streamed document assets',
 );
+
+/// The hot reload registrations of streamed lazy subtrees, keyed by placeholder
+/// node, so repeated loads refresh the registration instead of duplicating it.
+final Expando<_StreamedSubtree> _streamedSubtrees = Expando(
+  'fscene streamed subtrees',
+);
+
+class _StreamedSubtree {
+  /// The asset keys the content was built from, shared with the coordinator.
+  final Set<String> dependencies = {};
+
+  /// What the content was built from last. Weak, since the placeholder outlives
+  /// its content.
+  WeakReference<PrefabTemplate>? template;
+
+  void update(SubtreeContent content) {
+    final template = content.keepAlive! as PrefabTemplate;
+    this.template = WeakReference(template);
+    dependencies
+      ..clear()
+      ..addAll([
+        for (final document in template.prefabs) ...?_documentAssets[document],
+      ]);
+  }
+}
+
+/// Looks prefabs up in [_subtreeTemplates] by the asset [_resolve] finds for
+/// them, since what a source path stands for depends on the package asking.
+class _ResolvedTemplates extends PrefabTemplates {
+  _ResolvedTemplates(this._resolve);
+
+  final String Function(String source) _resolve;
+
+  @override
+  Future<PrefabTemplate> obtain(
+    PrefabInstanceSpec instance, {
+    required AsyncPrefabLoader load,
+    AssetSource? bundle,
+    StreamingBudget? budget,
+  }) => _subtreeTemplates.obtain(
+    instance.copyWith(source: AssetRef(_resolve(instance.source.key))),
+    load: load,
+    bundle: bundle,
+    budget: budget,
+  );
+}
 
 /// App reload callbacks, keyed by the loaded root so the callback (often a
 /// bound method of a State that transitively owns the root) lives exactly as
@@ -471,6 +527,10 @@ final class SceneRegistry {
   /// re-streams the subtree in place while loaded. References the app holds
   /// into the streamed content go stale after such a reload; re-resolve them
   /// from [node].
+  ///
+  /// Placeholders of the same prefab share its GPU resources while any of its
+  /// content is held, so only the first of them reads and uploads it. See
+  /// [PrefabTemplates].
   Future<void> loadSubtree(
     Node node, {
     String? package,
@@ -502,60 +562,65 @@ final class SceneRegistry {
     final source = bundle == null ? activeSceneSourceLoader() : null;
     final assetBundle = source?.bundle ?? bundle ?? defaultAssetSource;
 
-    Future<(SubtreeContent?, Set<String>)> prepare(
+    String resolve(String ref) =>
+        (source?.isSourceKey(ref) ?? false) || isSceneAssetKey(ref)
+        ? ref
+        : resolveKey(ref, package: package);
+
+    Future<SceneDocument> load(AssetRef ref) async {
+      final key = resolve(ref.key);
+      final assets = <String>{};
+      final SceneDocument document;
+      if (source != null && source.isSourceKey(key)) {
+        document = await source.readDocument(key, assets);
+      } else {
+        assets.add(key);
+        document = _resolveRefs(await _readDocument(key, assetBundle), key);
+      }
+      _documentAssets[document] = assets;
+      return document;
+    }
+
+    Future<SubtreeContent?> prepare(
       Node target, {
       StreamingBudget? budget,
       bool Function()? isCancelled,
-    }) async {
-      final seen = <String>{};
-      final content = await stream.prepareSubtree(
-        target,
-        registry: registry,
-        bundle: assetBundle,
-        budget: budget,
-        isCancelled: isCancelled,
-        load: (ref) {
-          if (source != null && source.isSourceKey(ref.key)) {
-            return source.readDocument(ref.key, seen);
-          }
-          final key = isSceneAssetKey(ref.key)
-              ? ref.key
-              : resolveKey(ref.key, package: package);
-          seen.add(key);
-          return _readDocument(
-            key,
-            assetBundle,
-          ).then((document) => _resolveRefs(document, key));
-        },
-      );
-      return (content, seen);
-    }
+    }) => stream.prepareSubtree(
+      target,
+      registry: registry,
+      bundle: assetBundle,
+      templates: _ResolvedTemplates(resolve),
+      budget: budget,
+      isCancelled: isCancelled,
+      load: load,
+    );
 
-    final (content, seen) = await prepare(
+    final content = await prepare(
       node,
       budget: budget,
       isCancelled: isCancelled,
     );
-    if (seen.isEmpty) return content;
+    if (content == null) return null;
 
     // Register once per placeholder; later loads just refresh the tracked
     // dependency set (debug only; a no-op registration in release).
-    final existing = _streamedDependencies[node];
+    final existing = _streamedSubtrees[node];
     if (existing != null) {
-      existing
-        ..clear()
-        ..addAll(seen);
+      existing.update(content);
       return content;
     }
-    final dependencies = {...seen};
-    _streamedDependencies[node] = dependencies;
+    final streamed = _streamedSubtrees[node] = _StreamedSubtree()
+      ..update(content);
     final weakNode = WeakReference(node);
     HotReloadCoordinator.instance.registerScene(
       node,
-      assetKey: seen.first,
-      dependencies: dependencies,
+      assetKey: streamed.dependencies.first,
+      dependencies: streamed.dependencies,
       bundle: assetBundle,
       onReload: () async {
+        // Content streamed since this reload began is up to date.
+        final template = streamed.template?.target;
+        if (template != null && !_subtreeTemplates.markStale(template)) return;
         // Re-stream in place only while loaded; an unloaded placeholder
         // streams the fresh content on its next load. Held weakly so a
         // discarded placeholder's registration can be pruned.
@@ -563,12 +628,12 @@ final class SceneRegistry {
         if (placeholder == null || !stream.isSubtreeLoaded(placeholder)) {
           return;
         }
-        final (fresh, refreshed) = await prepare(placeholder);
+        final fresh = await prepare(placeholder);
+        // It may have been unloaded meanwhile.
+        if (fresh == null || !stream.isSubtreeLoaded(placeholder)) return;
         stream.unloadSubtree(placeholder);
-        if (fresh != null) await attachSubtree(placeholder, fresh);
-        dependencies
-          ..clear()
-          ..addAll(refreshed);
+        await attachSubtree(placeholder, fresh);
+        streamed.update(fresh);
       },
     );
     return content;

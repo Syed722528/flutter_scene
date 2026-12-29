@@ -350,7 +350,8 @@ class HotReloadCoordinator {
     }
     if (changedKeys.isEmpty) return;
 
-    for (final r in _scenes) {
+    // A copy, since content that streams in meanwhile registers itself.
+    for (final r in List.of(_scenes)) {
       if (r.root.target == null) continue;
       if (!r.dependencies.any(changedKeys.contains)) continue;
       try {
