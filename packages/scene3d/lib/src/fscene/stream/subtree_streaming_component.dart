@@ -126,8 +126,8 @@ class SubtreeStreamingComponent extends Component {
   double? _showDistance;
 
   /// How near a viewpoint must be for loaded content to be in the scene. Null,
-  /// the default, shows content as soon as it has loaded, as does anything
-  /// above [loadDistance].
+  /// the default, is [loadDistance], as is anything above it, so only what
+  /// [lookAhead] loaded waits to be shown.
   double? get showDistance => _showDistance;
   set showDistance(double? value) {
     assert(value == null || value >= 0);
@@ -305,9 +305,9 @@ class SubtreeStreamingComponent extends Component {
       }
       final distance = _focus.distanceTo(entry.extent);
       final reach = _focus.reachOf(entry.extent, distance);
-      // Content that is on its way or just passed is worth keeping, so both
-      // distances have to say it is not needed.
-      final unwanted = math.min(distance, reach) > unloadDistance;
+      // Never more than the distance, so this keeps what is near as well as
+      // what lies ahead.
+      final unwanted = reach > unloadDistance;
       if (unwanted) entry.retryAt = 0;
       switch (entry.state) {
         case _State.unloaded:
@@ -320,12 +320,12 @@ class SubtreeStreamingComponent extends Component {
         case _State.ready:
           if (unwanted) {
             entry.drop();
-          } else if (distance <= showDistance || _showDistance == null) {
+          } else if (distance <= showDistance) {
             entry.priority = _focus.priorityOf(entry.extent, distance);
             (shows ??= []).add(entry);
           }
         case _State.shown:
-          if (_showDistance == null ? unwanted : distance > hideDistance) {
+          if (distance > hideDistance) {
             entry.dropWhenHidden = unwanted;
             (hides ??= []).add(entry);
           }

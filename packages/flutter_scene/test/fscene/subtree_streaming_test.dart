@@ -217,12 +217,23 @@ void main() {
   test('loads ahead of a moving viewpoint, by one load distance', () async {
     final positions = [15.0, 19.0, 40.0];
     final world = _World(positions);
-    world.root.addComponent(world.stream(lookAhead: 60));
+    final streaming = world.stream(lookAhead: 60);
+    world.root.addComponent(streaming);
     await world.mount();
     for (var x = -5.0; x <= 0; x += 0.5) {
       await world.moveTo(x);
     }
     expect(world.started, unorderedEquals(['15.0', '19.0']));
+
+    // It is ready, but not in the scene before it is near.
+    await world.finish('15.0');
+    await world.moveTo(0.5);
+    expect(streaming.loadedCount, 1);
+    expect(streaming.shownCount, 0);
+    for (var x = 1.0; x <= 5; x += 0.5) {
+      await world.moveTo(x);
+    }
+    expect(world.loaded(positions), [15]);
   });
 
   test('cancels a load once it is not wanted', () async {
@@ -364,6 +375,7 @@ void main() {
     await world.moveTo(61);
     expect(world.started, hasLength(1));
     await world.finish('100.0');
+    await world.frame();
     await world.moveTo(104);
     expect(isSubtreeLoaded(world.cell(100)), isTrue);
     await world.moveTo(106);
