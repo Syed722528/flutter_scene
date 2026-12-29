@@ -58,12 +58,14 @@ class _World {
     double? showDistance,
     double? unloadMargin = 5,
     int maxConcurrentLoads = 100,
+    double lookAhead = 0,
     Aabb3? Function(Node placeholder)? boundsOf,
   }) => SubtreeStreamingComponent(
     loadDistance: loadDistance,
     showDistance: showDistance,
     unloadMargin: unloadMargin,
     maxConcurrentLoads: maxConcurrentLoads,
+    lookAhead: lookAhead,
     boundsOf: boundsOf,
     loader: loader,
     viewpoints: () => [StreamingViewpoint(eye)],
@@ -181,6 +183,17 @@ void main() {
     await world.moveTo(16);
     await world.moveTo(26);
     expect(streaming.loadedCount, 0);
+  });
+
+  test('loads ahead of a moving viewpoint, by one load distance', () async {
+    final positions = [15.0, 19.0, 40.0];
+    final world = _World(positions);
+    world.root.addComponent(world.stream(lookAhead: 60));
+    await world.mount();
+    for (var x = -5.0; x <= 0; x += 0.5) {
+      await world.moveTo(x);
+    }
+    expect(world.started, unorderedEquals(['15.0', '19.0']));
   });
 
   test('cancels a load once it is not wanted', () async {

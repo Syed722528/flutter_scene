@@ -50,10 +50,12 @@ typedef SubtreeLoader =
 /// scene.add(world);
 /// ```
 ///
-/// A placeholder loads once a viewpoint is within [loadDistance] of it, nearest
-/// first and at most [maxConcurrentLoads] at a time, and unloads once every
-/// viewpoint is farther than [unloadDistance]. The gap between the two keeps a
-/// camera that hovers on the boundary from loading and unloading repeatedly.
+/// A placeholder loads once a viewpoint is within [loadDistance] of it, or will
+/// be [lookAhead] seconds from now, and unloads once every viewpoint is farther
+/// than [unloadDistance]. The gap between the two keeps a camera that hovers on
+/// the boundary from loading and unloading repeatedly. At most
+/// [maxConcurrentLoads] load at a time, first those near, ahead, in view, and
+/// large.
 ///
 /// With a [showDistance] below [loadDistance], content loads ahead of time and
 /// stays out of the scene until a viewpoint is that near. It then costs memory,
@@ -80,7 +82,7 @@ class SubtreeStreamingComponent extends Component {
     double? showDistance,
     double? unloadMargin,
     int maxConcurrentLoads = 2,
-    double lookAhead = 0,
+    double lookAhead = 2,
     this.retryDelay = 5.0,
     StreamingBudget? budget,
     SubtreeLoader? loader,
@@ -156,7 +158,9 @@ class SubtreeStreamingComponent extends Component {
     _maxConcurrentLoads = value;
   }
 
-  /// How many seconds of the viewpoints' present motion to load ahead for.
+  /// How many seconds of the viewpoints' present motion to load ahead for, so a
+  /// fast one does not outrun its loads. It reaches at most [loadDistance]
+  /// ahead. Zero loads only around where the viewpoints are.
   double get lookAhead => _focus.lookAhead;
   set lookAhead(double value) {
     assert(value >= 0);
@@ -275,7 +279,7 @@ class SubtreeStreamingComponent extends Component {
     }
 
     _waiting.clear();
-    _focus.update(_readViewpoints(scene), deltaSeconds);
+    _focus.update(_readViewpoints(scene), deltaSeconds, maxLead: _loadDistance);
     if (_focus.isEmpty) {
       _upToDate = false;
       standIns?.update(_focus);
