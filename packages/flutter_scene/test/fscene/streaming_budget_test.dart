@@ -506,14 +506,16 @@ void main() {
       expect(bytesToSend(file), same(file));
     });
 
-    test('two preloads load a texture once', () async {
-      final (doc, _) = document(sizes: [64]);
+    test('two preloads load each texture once', () async {
+      final (doc, _) = document(sizes: List.filled(9, 64));
       final resources = ResourceRealizer(doc);
+      // The first loads all at once, and is done with some before the second,
+      // which loads a few at a time, gets to them.
       await Future.wait([
         resources.preload(),
-        ResourceRealizer.sharing(resources, doc).preload(),
+        ResourceRealizer.sharing(resources, doc).preload(budget: budget),
       ]);
-      expect(backend.submitted, 1);
+      expect(backend.submitted, 9);
     });
   });
 }

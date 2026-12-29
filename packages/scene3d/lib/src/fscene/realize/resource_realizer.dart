@@ -398,7 +398,11 @@ class ResourceRealizer {
       // carried over by [adoptUnchanged] are already live.
       if (resource is TextureResource && !_textures.containsKey(resource.id)) {
         textures.add(
-          () => _loadOnce(resource.id, () => _preloadTexture(resource, budget)),
+          () => _loadOnce(
+            resource.id,
+            _textures,
+            () => _preloadTexture(resource, budget),
+          ),
         );
       }
     }
@@ -415,7 +419,8 @@ class ResourceRealizer {
         };
         if (load == null) continue;
         materials.add(
-          () => _loadOnce(resource.id, () => load(resource, budget)),
+          () =>
+              _loadOnce(resource.id, _materials, () => load(resource, budget)),
         );
       }
     }
@@ -430,16 +435,25 @@ class ResourceRealizer {
           !_environments.containsKey(resource.id)) {
         await _loadOnce(
           resource.id,
+          _environments,
           () => _preloadEnvironment(resource, budget),
         );
       }
     }
   }
 
-  Future<void> _loadOnce(LocalId id, Future<void> Function() load) =>
-      _loading[id] ??= load().whenComplete(() {
-        _loading.remove(id);
-      });
+  // Another preload that shares [loaded] may be at resource [id], or be done
+  // with it since this one began.
+  Future<void> _loadOnce(
+    LocalId id,
+    Map<LocalId, Object> loaded,
+    Future<void> Function() load,
+  ) async {
+    if (loaded.containsKey(id)) return;
+    await (_loading[id] ??= load().whenComplete(() {
+      _loading.remove(id);
+    }));
+  }
 
   static Future<void> _loadAll(
     List<Future<void> Function()> loads,
