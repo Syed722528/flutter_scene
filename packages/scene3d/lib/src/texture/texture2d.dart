@@ -16,6 +16,7 @@ import 'ktx2/ktx2.dart' show Ktx2FormatException;
 import 'mip_upload_web.dart' if (dart.library.io) 'mip_upload_native.dart';
 import 'mipmap.dart';
 import 'mipmap_async.dart';
+import 'texture_upload.dart';
 
 /// Something a material can sample: it yields the GPU texture to sample for the
 /// current frame and the sampler to bind it with. Implemented by [Texture2D]
@@ -388,6 +389,17 @@ gpu.Texture uploadMipLevels(
   int width,
   int height, {
   int? maxMipmapLevels,
+}) => finishTextureUpload(
+  beginMipLevelUpload(levels, width, height, maxMipmapLevels: maxMipmapLevels),
+);
+
+/// [uploadMipLevels] in steps, so that a large texture can load over several
+/// frames.
+TextureUpload beginMipLevelUpload(
+  List<MipLevel> levels,
+  int width,
+  int height, {
+  int? maxMipmapLevels,
 }) {
   // The GPU allocator caps mip levels at fullMipCount (floor(log2(min(w, h)))),
   // which is below the canonical chain length for non-square textures, so
@@ -402,6 +414,5 @@ gpu.Texture uploadMipLevels(
     height,
     mipLevelCount: capped.length,
   );
-  uploadLevelsInto(texture, capped);
-  return texture;
+  return (texture: texture, steps: uploadLevelsInto(texture, capped));
 }

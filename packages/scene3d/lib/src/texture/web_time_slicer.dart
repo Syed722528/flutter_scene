@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
 import 'package:scene_core/src/base/foundation.dart';
 
 import 'web_time_slicer_yield_stub.dart'
@@ -56,6 +58,28 @@ final WebTimeSlicer webTimeSlicer = WebTimeSlicer();
 
 /// Runs [callback] through [compute] natively, or through [webTimeSlicer] on
 /// the web.
-Future<R> computeOrSlice<M, R>(R Function(M) callback, M message) => kIsWeb
-    ? webTimeSlicer.run(() => callback(message))
-    : compute(callback, message);
+///
+/// With a [budget], what runs on the calling thread is a step of it: copying
+/// [message] to the isolate, or on the web the whole [callback].
+Future<R> computeOrSlice<M, R>(
+  R Function(M) callback,
+  M message, {
+  StreamingBudget? budget,
+}) async {
+  if (budget != null) {
+    if (budget.isSpent) await budget.nextFrame();
+    if (kIsWeb) return callback(message);
+  }
+  return kIsWeb
+      ? webTimeSlicer.run(() => callback(message))
+      : compute(callback, message);
+}
+
+/// [bytes] in a form that is cheap to send to an isolate.
+///
+/// Sending a view copies the whole buffer behind it, which for a payload in a
+/// scene container is the entire file.
+Uint8List bytesToSend(Uint8List bytes) =>
+    kIsWeb || bytes.lengthInBytes == bytes.buffer.lengthInBytes
+    ? bytes
+    : Uint8List.fromList(bytes);

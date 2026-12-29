@@ -241,6 +241,9 @@ class RigidBody extends Component implements PendingPhysicsRegistration {
   }
 
   @override
+  bool get mountsTogether => _type != sim.BodyType.fixed;
+
+  @override
   void onMount() {
     if (_register(silent: false)) {
       // Dependents that mounted first (a sibling collider, a joint on any

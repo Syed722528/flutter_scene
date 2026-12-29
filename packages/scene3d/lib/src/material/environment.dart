@@ -13,6 +13,7 @@ import 'package:scene3d/src/render/env_prefilter.dart';
 import 'package:scene3d/src/render/mip_sampling_probe.dart';
 import 'package:scene3d/src/render/sky_bake.dart';
 import 'package:scene3d/src/skybox.dart';
+import 'package:scene3d/src/texture/web_time_slicer.dart' show bytesToSend;
 import 'package:scene_core/src/gpu/shared/half_float.dart';
 import 'package:vector_math/vector_math.dart';
 import 'package:scene3d/src/shader_variants/scene_entry_points.dart';
@@ -546,7 +547,7 @@ base class EnvironmentMap {
     }
     final (pixels, width, height, shFlat) = await compute(
       _decodeEquirectHdrOnIsolate,
-      (bytes, maxWidth, diffuseSphericalHarmonics == null),
+      (bytesToSend(bytes), maxWidth, diffuseSphericalHarmonics == null),
     );
     return fromEquirectHdr(
       linearPixels: pixels,

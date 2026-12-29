@@ -852,14 +852,12 @@ class RenderScene {
 
   /// Registers a lazy placeholder. Called when the node mounts.
   void addLazyPlaceholder(Node placeholder) {
-    _lazyPlaceholders.add(placeholder);
-    markLazyPlaceholdersChanged();
+    if (_lazyPlaceholders.add(placeholder)) markLazyPlaceholdersChanged();
   }
 
   /// Unregisters a lazy placeholder. Called when the node unmounts.
   void removeLazyPlaceholder(Node placeholder) {
-    _lazyPlaceholders.remove(placeholder);
-    markLazyPlaceholdersChanged();
+    if (_lazyPlaceholders.remove(placeholder)) markLazyPlaceholdersChanged();
   }
 
   /// Unregisters [light]. Called when its owning node unmounts.
@@ -1113,6 +1111,7 @@ class RenderScene {
 
   /// Invalidates the cached static-caster fingerprint.
   void markStaticShadowDirty() {
+    if (ignoreHiddenChanges) return;
     _staticShadowRevision++;
   }
 
@@ -1136,12 +1135,33 @@ class RenderScene {
 
   void notifySceneMutated() => onSceneMutated?.call();
 
-  void add(RenderItem item) {
-    item.sceneSlot = items.length;
-    items.add(item);
+  /// While true, changes to the items of hidden nodes do not count as changes
+  /// to the scene until [commitHiddenChanges].
+  ///
+  /// Set around each step of streaming content in or out. Every counted change
+  /// has the next frame rebuild the spatial structure over the whole scene,
+  /// which costs more than the step itself.
+  bool ignoreHiddenChanges = false;
+
+  /// Counts everything [ignoreHiddenChanges] left out, as one change.
+  void commitHiddenChanges() => _markStructureChanged();
+
+  bool _isIgnored(RenderItem item) {
+    if (!ignoreHiddenChanges) return false;
+    final node = item.sourceNode;
+    return node is Node && !node.internalEffectiveVisible;
+  }
+
+  void _markStructureChanged() {
     _structureRevision++;
     _structureDirty = true;
     onSceneMutated?.call();
+  }
+
+  void add(RenderItem item) {
+    item.sceneSlot = items.length;
+    items.add(item);
+    if (!_isIgnored(item)) _markStructureChanged();
   }
 
   void remove(RenderItem item) {
@@ -1153,15 +1173,14 @@ class RenderScene {
       last.sceneSlot = slot;
     }
     item.sceneSlot = -1;
-    _structureRevision++;
-    _structureDirty = true;
-    onSceneMutated?.call();
+    if (!_isIgnored(item)) _markStructureChanged();
   }
 
   /// Flags the BVH for a full rebuild. Called when an item's BVH
   /// membership changed (its `frustumCulled` flag toggled, or it became
   /// bounded or unbounded).
   void markBvhStructureDirty() {
+    if (ignoreHiddenChanges) return;
     _structureDirty = true;
     onSceneMutated?.call();
   }
@@ -1169,6 +1188,7 @@ class RenderScene {
   /// Flags the BVH for a refit. Called when a bounded item moved but the
   /// item set and membership are unchanged.
   void markBvhBoundsDirty() {
+    if (ignoreHiddenChanges) return;
     _boundsDirty = true;
     onSceneMutated?.call();
   }

@@ -121,8 +121,14 @@ base class Node implements SceneGraph {
 
   bool _visible = true;
 
+  // Whether streaming is part way through mounting or unmounting this subtree.
+  // Until that is done it reads as hidden, and the frame walks pass it by.
+  bool _isHeld = false;
+
   /// Whether this node is visible in the scene. If false, the node and its children will not be rendered.
-  bool get visible => _visible;
+  ///
+  /// Reads false while the node is streaming in or out, whatever it was set to.
+  bool get visible => _visible && !_isHeld;
   set visible(bool value) {
     if (_visible == value) return;
     _visible = value;
@@ -826,6 +832,11 @@ base class Node implements SceneGraph {
   @internal
   RenderScene? get internalRenderScene => _renderScene;
 
+  /// Moves this node alone into or out of a render scene, for streaming, which
+  /// mounts and unmounts its components and children itself.
+  @internal
+  set internalRenderScene(RenderScene? value) => _renderScene = value;
+
   // Whether this node and every ancestor is visible, recomputed each
   // frame by [scenePrePass].
   bool _effectiveVisible = false;
@@ -844,6 +855,10 @@ base class Node implements SceneGraph {
 
   // The components attached to this node, in attach order.
   final List<Component> _components = [];
+
+  /// Every attached component, in attach order.
+  @internal
+  List<Component> get internalComponents => _components;
 
   // Typed fast paths: the subsets of [_components] that feed the render
   // layer, so the per-frame pre-pass refreshes their render items
@@ -1423,18 +1438,55 @@ base class Node implements SceneGraph {
 
   @override
   void add(Node child) {
-    if (child._parent != null) {
-      throw Exception('Child already has a parent');
-    }
-    children.add(child);
-    child._parent = this;
-    child._markWorldTransformDirty();
+    _link(child);
     final renderScene = _renderScene;
     if (renderScene != null) {
       child._mount(renderScene);
     }
     markBoundsDirty();
   }
+
+  void _link(Node child) {
+    if (child._parent != null) {
+      throw Exception('Child already has a parent');
+    }
+    children.add(child);
+    child._parent = this;
+    child._isHeld = false;
+    child._markWorldTransformDirty();
+  }
+
+  /// Adds [child] without mounting it, and holds it back until
+  /// [internalRelease]: it is not drawn, and the frame walks pass it by.
+  ///
+  /// The caller mounts the subtree piece by piece, parents first. A node added
+  /// to one that is mounted already mounts at once, as with [add].
+  @internal
+  void internalAddHeld(Node child) {
+    _link(child);
+    child._isHeld = true;
+    markBoundsDirty();
+  }
+
+  /// Removes and returns every child without unmounting any, held back as by
+  /// [internalAddHeld]. The caller unmounts them piece by piece, children
+  /// first.
+  @internal
+  List<Node> internalRemoveAllHeld() {
+    final removed = List<Node>.of(children);
+    children.clear();
+    for (final child in removed) {
+      child._parent = null;
+      child._isHeld = true;
+      child._markWorldTransformDirty();
+    }
+    markBoundsDirty();
+    return removed;
+  }
+
+  /// Ends holding this node back.
+  @internal
+  void internalRelease() => _isHeld = false;
 
   @override
   void addAll(Iterable<Node> children) {
@@ -1456,6 +1508,7 @@ base class Node implements SceneGraph {
     }
     children.remove(child);
     child._parent = null;
+    child._isHeld = false;
     child._markWorldTransformDirty();
     if (child._renderScene != null) {
       child._unmount();
@@ -1707,6 +1760,7 @@ base class Node implements SceneGraph {
   /// or particle/custom component that advances over time.
   @internal
   bool get hasActiveWork {
+    if (_isHeld) return false;
     if (_animationPlayer?.hasPlayingClips ?? false) return true;
     for (final component in _components) {
       if (component.requiresContinuousTick) return true;
@@ -1744,6 +1798,7 @@ base class Node implements SceneGraph {
   /// tick. [ancestorsVisible] is whether every ancestor of this node is
   /// visible, and defaults to `true` for the root.
   void scenePrePass(double deltaSeconds, [bool ancestorsVisible = true]) {
+    if (_isHeld) return;
     if (_isSceneRoot) _nextTreeIndex = 0;
     _treeIndex = _nextTreeIndex++;
     // Components tick whenever the node is mounted, independent of visibility.
@@ -1765,20 +1820,10 @@ base class Node implements SceneGraph {
 
     if (_effectiveVisible) {
       _animationPlayer?.update(deltaSeconds);
-      for (final meshComponent in _meshComponents) {
-        meshComponent.refreshRenderItems();
-      }
-      for (final instancedMeshComponent in _instancedMeshComponents) {
-        instancedMeshComponent.refreshRenderItem();
-      }
+      internalRefreshRenderItems();
     } else {
       // Keep a hidden subtree's items out of the render passes.
-      for (final meshComponent in _meshComponents) {
-        meshComponent.hideRenderItems();
-      }
-      for (final instancedMeshComponent in _instancedMeshComponents) {
-        instancedMeshComponent.hideRenderItem();
-      }
+      internalHideRenderItems();
     }
     for (var i = 0; i < children.length; i++) {
       final child = children[i];
@@ -1795,24 +1840,37 @@ base class Node implements SceneGraph {
   /// even before the scene has rendered a frame.
   @internal
   void syncRenderItems([bool ancestorsVisible = true]) {
+    if (_isHeld) return;
     _effectiveVisible = ancestorsVisible && visible;
     if (_effectiveVisible) {
-      for (final meshComponent in _meshComponents) {
-        meshComponent.refreshRenderItems();
-      }
-      for (final instancedMeshComponent in _instancedMeshComponents) {
-        instancedMeshComponent.refreshRenderItem();
-      }
+      internalRefreshRenderItems();
     } else {
-      for (final meshComponent in _meshComponents) {
-        meshComponent.hideRenderItems();
-      }
-      for (final instancedMeshComponent in _instancedMeshComponents) {
-        instancedMeshComponent.hideRenderItem();
-      }
+      internalHideRenderItems();
     }
     for (final child in children) {
       child.syncRenderItems(_effectiveVisible);
+    }
+  }
+
+  /// Brings this node's own render items up to date, and shows them.
+  @internal
+  void internalRefreshRenderItems() {
+    for (final meshComponent in _meshComponents) {
+      meshComponent.refreshRenderItems();
+    }
+    for (final instancedMeshComponent in _instancedMeshComponents) {
+      instancedMeshComponent.refreshRenderItem();
+    }
+  }
+
+  /// Hides this node's own render items.
+  @internal
+  void internalHideRenderItems() {
+    for (final meshComponent in _meshComponents) {
+      meshComponent.hideRenderItems();
+    }
+    for (final instancedMeshComponent in _instancedMeshComponents) {
+      instancedMeshComponent.hideRenderItem();
     }
   }
 
@@ -1843,6 +1901,7 @@ base class Node implements SceneGraph {
   /// before the physics world's step. Traversal order is parent before
   /// children, matching [scenePrePass].
   void sceneFixedPass(double fixedDt) {
+    if (_isHeld) return;
     _visitMutable(_components, (component) => component.fixedTick(fixedDt));
     _visitMutable(children, (child) => child.sceneFixedPass(fixedDt));
   }

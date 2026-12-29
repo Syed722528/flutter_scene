@@ -25,6 +25,7 @@ import 'package:scene/scene.dart';
 import 'package:scene3d/src/fscene/realize/fmat_overrides.dart';
 import 'package:scene3d/src/environment_settings.dart';
 import 'package:scene3d/src/fog.dart';
+import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
 import 'package:scene3d/src/global_illumination.dart';
 import 'package:scene3d/src/light.dart';
 import 'package:scene3d/src/material/environment.dart';
@@ -148,7 +149,8 @@ Future<void> realizeStage(
 /// into a runtime [EnvironmentSettings]: the image-based-lighting environment,
 /// or a sky-lighting binding (with a sun light when it casts shadows), plus the
 /// skybox and the scalar look. A skybox and sky lighting describing the same
-/// sky share one live source. GPU-bound and async.
+/// sky share one live source. GPU-bound and async. [budget] lets each of these
+/// start in a frame that has time for it.
 //
 // TODO(env-realize-layer): this lives in stage.dart so the resource realizer
 // can reuse its private build helpers; a leaf realize/environment file would be
@@ -170,7 +172,12 @@ Future<EnvironmentSettings> realizeEnvironmentSettings({
   EnvironmentAssetLoader? environmentLoader,
   EnvironmentPayloadLookup? payloadLookup,
   FmatSkyLoader? fmatSkyLoader,
+  StreamingBudget? budget,
 }) async {
+  Future<void> waitForTime() async {
+    if (budget != null && budget.isSpent) await budget.nextFrame();
+  }
+
   final settings = EnvironmentSettings(
     environmentIntensity: environmentIntensity,
     exposure: exposure,
@@ -183,6 +190,7 @@ Future<EnvironmentSettings> realizeEnvironmentSettings({
     ),
   );
   _applyEffectSpec(settings, effects ?? EnvironmentEffectsSpec());
+  await waitForTime();
   await _applyColorGradingLut(settings, effects, bundle);
 
   final realized = <String, SkySource?>{};
@@ -194,6 +202,7 @@ Future<EnvironmentSettings> realizeEnvironmentSettings({
       );
 
   Future<void> applyEnvironment() async {
+    await waitForTime();
     await _withRadianceCubeSize(radianceCubeSize, () async {
       settings.environment = await _buildEnvironment(
         environment,
@@ -207,6 +216,7 @@ Future<EnvironmentSettings> realizeEnvironmentSettings({
   if (skyEnvironment == null) {
     await applyEnvironment();
   } else {
+    await waitForTime();
     final source = await sourceFor(skyEnvironment.source);
     if (source is ShaderSkySource) {
       settings.skyEnvironment = SkyEnvironment(
@@ -234,6 +244,7 @@ Future<EnvironmentSettings> realizeEnvironmentSettings({
   }
 
   if (skybox != null) {
+    await waitForTime();
     final source = await sourceFor(skybox.source);
     settings.skybox = source == null
         ? null

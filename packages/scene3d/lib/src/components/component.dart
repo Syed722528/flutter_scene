@@ -44,6 +44,15 @@ abstract class Component {
   /// particles) that should keep an on-demand `SceneView` ticking.
   bool get requiresContinuousTick => false;
 
+  /// Whether content that streams in over several frames keeps this component's
+  /// node for last, and mounts all such nodes together. Streaming out, they
+  /// unmount together before the rest.
+  ///
+  /// For what starts to act on its surroundings once mounted: a crate would
+  /// fall through a floor that arrives a frame later.
+  @internal
+  bool get mountsTogether => false;
+
   /// Called when this component is added to a node.
   void onAttach() {}
 

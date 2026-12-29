@@ -20,6 +20,7 @@ import 'dart:typed_data';
 import 'package:scene_core/src/base/foundation.dart';
 
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
 import 'package:scene3d/src/render/mip_sampling_probe.dart';
 import 'package:scene3d/src/texture/block/transcode_astc.dart';
 import 'package:scene3d/src/texture/block/transcode_bc1.dart';
@@ -27,6 +28,7 @@ import 'package:scene3d/src/texture/block/transcode_bc3.dart';
 import 'package:scene3d/src/texture/block/transcode_etc2.dart';
 import 'package:scene3d/src/texture/ktx2/ktx2.dart';
 import 'package:scene3d/src/texture/ktx2_image.dart';
+import 'package:scene3d/src/texture/texture_upload.dart';
 import 'package:scene3d/src/texture/web_time_slicer.dart';
 
 /// The order in which compressed families are preferred when the device
@@ -59,24 +61,25 @@ typedef _Prepared = ({List<Uint8List> levels, int mode, int width, int height});
 ///
 /// Without [mipmaps] only one level is uploaded. [maxSize] starts at the first
 /// stored level whose longest side fits, and [maxMipLevels] caps the levels
-/// uploaded.
+/// uploaded. [budget] spreads the work on the calling thread over frames.
 Future<gpu.Texture> gpuTextureFromKtx2Async(
   Uint8List bytes, {
   bool mipmaps = true,
   int? maxSize,
   int? maxMipLevels,
+  StreamingBudget? budget,
 }) async {
   _logFamiliesOnce();
   final mode = _selectMode();
   final mips = mipmaps && uploadableMipChains;
   final prepared = await computeOrSlice(_prepareFromBytes, (
-    ktx2: bytes,
+    ktx2: bytesToSend(bytes),
     mode: mode,
     mips: mips,
     maxSize: maxSize,
     maxMipLevels: maxMipLevels,
-  ));
-  return _upload(prepared);
+  ), budget: budget);
+  return uploadTextureWithin(budget, () => _beginUpload(prepared));
 }
 
 /// Synchronous variant: transcodes on the calling (usually main) thread. Heavy
@@ -88,7 +91,9 @@ gpu.Texture gpuTextureFromKtx2(Uint8List bytes) =>
 /// As [gpuTextureFromKtx2], for an already-parsed [texture].
 gpu.Texture gpuTextureFromKtx2Texture(Ktx2Texture texture) {
   _logFamiliesOnce();
-  return _upload(_prepare(texture, _selectMode(), mips: uploadableMipChains));
+  return finishTextureUpload(
+    _beginUpload(_prepare(texture, _selectMode(), mips: uploadableMipChains)),
+  );
 }
 
 /// Whether a hand-uploaded mip chain is worth transcoding and uploading: the
@@ -192,8 +197,9 @@ _Prepared _prepare(
   return (levels: levels, mode: mode, width: width, height: height);
 }
 
-/// Uploads prepared level bytes to a GPU texture. Must run on the main thread.
-gpu.Texture _upload(_Prepared p) {
+/// Uploads prepared level bytes to a GPU texture, a level a step. Must run on
+/// the main thread.
+TextureUpload _beginUpload(_Prepared p) {
   final gpu.Texture texture;
   if (p.mode == _modeRgba8) {
     texture = gpu.gpuContext.createTexture(
@@ -220,10 +226,16 @@ gpu.Texture _upload(_Prepared p) {
       enableShaderWriteUsage: false,
     );
   }
-  for (var level = 0; level < p.levels.length; level++) {
-    texture.overwrite(ByteData.sublistView(p.levels[level]), mipLevel: level);
-  }
-  return texture;
+  return (
+    texture: texture,
+    steps: Iterable.generate(
+      p.levels.length,
+      (level) => texture.overwrite(
+        ByteData.sublistView(p.levels[level]),
+        mipLevel: level,
+      ),
+    ),
+  );
 }
 
 bool _logged = false;

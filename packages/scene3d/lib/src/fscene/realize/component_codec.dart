@@ -35,8 +35,14 @@ class RealizeContext {
 
   /// Runs and clears [afterRealize]. The realizer calls this once per pass.
   void runAfterRealize() {
+    for (final _ in runAfterRealizeInSteps()) {}
+  }
+
+  /// [runAfterRealize], one callback a step.
+  Iterable<void> runAfterRealizeInSteps() sync* {
     for (final callback in afterRealize) {
       callback();
+      yield null;
     }
     afterRealize.clear();
   }

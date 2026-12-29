@@ -15,6 +15,7 @@ import 'dart:typed_data';
 import 'package:scene_core/src/base/foundation.dart';
 
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
 import 'package:scene3d/src/texture/basisu/basis_ktx2.dart';
 import 'package:scene3d/src/texture/basisu/etc1s_targets.dart';
 import 'package:scene3d/src/texture/compressed_texture.dart';
@@ -23,6 +24,7 @@ import 'package:scene3d/src/texture/ktx2/ktx2.dart';
 import 'package:scene3d/src/texture/ktx2_image.dart';
 import 'package:scene3d/src/texture/mipmap.dart';
 import 'package:scene3d/src/texture/texture2d.dart';
+import 'package:scene3d/src/texture/texture_upload.dart';
 import 'package:scene3d/src/texture/web_time_slicer.dart';
 
 /// One decode request: a standard KTX2 file plus the mip downsample content
@@ -160,7 +162,11 @@ Future<List<Texture2D?>> loadStandardKtx2Batch(
 
 /// Uploads a decoded file in its [StandardKtx2Decoded.upload] format. Must
 /// run on the main thread.
-gpu.Texture uploadStandardKtx2(StandardKtx2Decoded decoded) {
+gpu.Texture uploadStandardKtx2(StandardKtx2Decoded decoded) =>
+    finishTextureUpload(_beginUpload(decoded));
+
+/// [uploadStandardKtx2], a level a step.
+TextureUpload _beginUpload(StandardKtx2Decoded decoded) {
   final levels = decoded.levels;
   final format = switch (decoded.upload) {
     StandardKtx2Upload.rgba8 => null,
@@ -171,7 +177,7 @@ gpu.Texture uploadStandardKtx2(StandardKtx2Decoded decoded) {
     StandardKtx2Upload.bc3 => gpu.PixelFormat.bc3RGBAUNormInt,
   };
   if (format == null) {
-    return uploadMipLevels(levels, levels.first.width, levels.first.height);
+    return beginMipLevelUpload(levels, levels.first.width, levels.first.height);
   }
   final texture = gpu.gpuContext.createTexture(
     gpu.StorageMode.hostVisible,
@@ -182,13 +188,16 @@ gpu.Texture uploadStandardKtx2(StandardKtx2Decoded decoded) {
     enableRenderTargetUsage: false,
     enableShaderWriteUsage: false,
   );
-  for (var level = 0; level < levels.length; level++) {
-    texture.overwrite(
-      ByteData.sublistView(levels[level].pixels),
-      mipLevel: level,
-    );
-  }
-  return texture;
+  return (
+    texture: texture,
+    steps: Iterable.generate(
+      levels.length,
+      (level) => texture.overwrite(
+        ByteData.sublistView(levels[level].pixels),
+        mipLevel: level,
+      ),
+    ),
+  );
 }
 
 /// Isolate entry point for [loadStandardKtx2Batch].
@@ -337,8 +346,9 @@ List<MipLevel> _fromFirstFitting(List<MipLevel> chain, int? maxSize) {
 /// Uploads any KTX2 payload, the engine's own or standard, decoding on a
 /// background isolate (in time slices on the web). Without [mipmaps] one
 /// level is uploaded, [maxSize] starts at the first stored level that fits,
-/// and [maxMipLevels] caps the levels uploaded. Throws [Ktx2FormatException]
-/// when it cannot be decoded.
+/// and [maxMipLevels] caps the levels uploaded. [budget] spreads the work on
+/// the calling thread over frames. Throws [Ktx2FormatException] when it cannot
+/// be decoded.
 // TODO(ktx2-batch): every call spawns its own decode isolate and rebuilds the
 // ETC1S tables; a persistent decode worker would share them across loads the
 // way an import batch does.
@@ -348,6 +358,7 @@ Future<gpu.Texture> gpuTextureFromAnyKtx2Async(
   bool mipmaps = true,
   int? maxSize,
   int? maxMipLevels,
+  StreamingBudget? budget,
 }) async {
   if (isInternalKtx2(readKtx2(bytes))) {
     return gpuTextureFromKtx2Async(
@@ -355,18 +366,19 @@ Future<gpu.Texture> gpuTextureFromAnyKtx2Async(
       mipmaps: mipmaps,
       maxSize: maxSize,
       maxMipLevels: maxMipLevels,
+      budget: budget,
     );
   }
   final decoded = await computeOrSlice(_decodeBatch, (
-    requests: [(bytes: bytes, content: content)],
+    requests: [(bytes: bytesToSend(bytes), content: content)],
     mips: mipmaps && uploadableMipChains,
     support: currentCompressionSupport(),
     maxSize: maxSize,
     maxMipLevels: maxMipLevels,
-  ));
+  ), budget: budget);
   final result = decoded.single;
   if (result.error != null) {
     throw Ktx2FormatException(result.error!);
   }
-  return uploadStandardKtx2(result);
+  return uploadTextureWithin(budget, () => _beginUpload(result));
 }

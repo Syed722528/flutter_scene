@@ -77,6 +77,9 @@ abstract class Joint extends Component implements PendingPhysicsRegistration {
   }
 
   @override
+  bool get mountsTogether => true;
+
+  @override
   void onMount() {
     if (!_register(silent: false)) addPendingPhysicsRegistration(this);
   }

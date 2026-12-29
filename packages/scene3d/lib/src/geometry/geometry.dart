@@ -128,6 +128,25 @@ enum VertexSpace {
   world,
 }
 
+// Where geometry built by [buildGeometryInPieces] puts its copies.
+List<void Function()>? _putOffCopies;
+
+/// Runs [build], which creates one geometry, but puts off copying its data to
+/// the GPU: call each of [copies] in order, and draw the geometry only after
+/// the last.
+///
+/// Copying a large mesh takes longer than a frame has to spare.
+@internal
+T buildGeometryInPieces<T>(List<void Function()> copies, T Function() build) {
+  final outer = _putOffCopies;
+  _putOffCopies = copies;
+  try {
+    return build();
+  } finally {
+    _putOffCopies = outer;
+  }
+}
+
 /// Vertex (and optional index) data along with the vertex shader used to
 /// transform it.
 ///
@@ -785,11 +804,7 @@ abstract class Geometry {
         views.add(residentViews![i]!);
         continue;
       }
-      gpu.writeGeometryData(
-        deviceBuffer,
-        stream,
-        destinationOffsetInBytes: baseOffset + offset,
-      );
+      _copyToBuffer(deviceBuffer, stream, baseOffset + offset);
       views.add(
         gpu.BufferView(
           deviceBuffer,
@@ -802,11 +817,7 @@ abstract class Geometry {
     setVertexStreams(views, vertexCount);
 
     if (indices != null) {
-      gpu.writeGeometryData(
-        indexBuffer,
-        indices,
-        destinationOffsetInBytes: indexOffset,
-      );
+      _copyToBuffer(indexBuffer, indices, indexOffset);
       setIndices(
         gpu.BufferView(
           indexBuffer,
@@ -816,7 +827,7 @@ abstract class Geometry {
         indexType,
       );
     }
-    if (totalBytes > 0) {
+    void flush() {
       if (identical(deviceBuffer, indexBuffer)) {
         deviceBuffer.flush(
           offsetInBytes: baseOffset,
@@ -829,6 +840,43 @@ abstract class Geometry {
         );
         indexBuffer.flush();
       }
+    }
+
+    if (totalBytes > 0) {
+      final putOff = _putOffCopies;
+      putOff == null ? flush() : putOff.add(flush);
+    }
+  }
+
+  static void _copyToBuffer(
+    gpu.DeviceBuffer buffer,
+    TypedData data,
+    int offset,
+  ) {
+    final putOff = _putOffCopies;
+    if (putOff == null) {
+      gpu.writeGeometryData(buffer, data, destinationOffsetInBytes: offset);
+      return;
+    }
+    const pieceBytes = 1 << 20;
+    final length = data.lengthInBytes;
+    for (var start = 0; start < length; start += pieceBytes) {
+      final end = math.min(start + pieceBytes, length);
+      // A piece keeps the element type, which the web copies fastest as (see
+      // [_uploadStreams]). The rarer types go in one piece.
+      final piece = switch (data) {
+        Uint8List() => Uint8List.sublistView(data, start, end),
+        Float32List() => Float32List.sublistView(data, start ~/ 4, end ~/ 4),
+        _ => null,
+      };
+      putOff.add(
+        () => gpu.writeGeometryData(
+          buffer,
+          piece ?? data,
+          destinationOffsetInBytes: offset + start,
+        ),
+      );
+      if (piece == null) return;
     }
   }
 

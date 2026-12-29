@@ -17,27 +17,36 @@ import 'package:scene3d/src/node.dart';
 import 'package:scene3d/src/skin.dart';
 
 /// Builds the document's skins and animations and wires them onto the live
-/// graph: skins onto their nodes, animations onto [root].
-void realizeSkinsAndAnimations(
+/// graph: skins onto their nodes, animations onto [root]. A skin or animation
+/// channel is one step.
+Iterable<void> realizeSkinsAndAnimations(
   SceneDocument document,
   Node root,
   Map<LocalId, Node> nodes,
-) {
-  final skins = <LocalId, Skin>{
-    for (final spec in document.skins.values)
-      spec.id: buildSkin(document, spec, nodes),
-  };
-  for (final nodeSpec in document.nodes.values) {
-    final skinId = nodeSpec.skin;
-    if (skinId == null) continue;
-    final node = nodes[nodeSpec.id];
-    final skin = skins[skinId];
-    if (node != null && skin != null) node.skin = skin;
+) sync* {
+  if (document.skins.isNotEmpty) {
+    final skins = <LocalId, Skin>{};
+    for (final spec in document.skins.values) {
+      skins[spec.id] = buildSkin(document, spec, nodes);
+      yield null;
+    }
+    for (final nodeSpec in document.nodes.values) {
+      final skin = skins[nodeSpec.skin];
+      if (skin != null) nodes[nodeSpec.id]?.skin = skin;
+      yield null;
+    }
   }
 
   for (final spec in document.animations.values) {
-    final animation = buildAnimation(document, spec, nodes);
-    if (animation != null) root.addParsedAnimation(animation);
+    final channels = <engine.AnimationChannel>[];
+    for (final channel in _buildChannels(document, spec, nodes)) {
+      channels.add(channel);
+      yield null;
+    }
+    if (channels.isEmpty) continue;
+    root.addParsedAnimation(
+      engine.Animation(name: spec.name, channels: channels),
+    );
   }
 }
 
@@ -77,9 +86,18 @@ engine.Animation? buildAnimation(
   AnimationSpec spec,
   Map<LocalId, Node> nodes,
 ) {
+  final channels = _buildChannels(document, spec, nodes).toList();
+  if (channels.isEmpty) return null;
+  return engine.Animation(name: spec.name, channels: channels);
+}
+
+Iterable<engine.AnimationChannel> _buildChannels(
+  SceneDocument document,
+  AnimationSpec spec,
+  Map<LocalId, Node> nodes,
+) sync* {
   final isLegacyLeftHanded =
       spec.legacyLeftHanded || document.formatVersion < 6;
-  final channels = <engine.AnimationChannel>[];
   for (final channel in spec.channels) {
     final times = _floats(document.payload(channel.timeline)).toList();
     final values = _floats(document.payload(channel.keyframes));
@@ -154,11 +172,9 @@ engine.Animation? buildAnimation(
           outTangents: c.outTangents,
         );
     }
-    channels.add(
-      engine.AnimationChannel(
-        bindTarget: engine.BindKey(nodeName: name, property: property),
-        resolver: resolver,
-      ),
+    yield engine.AnimationChannel(
+      bindTarget: engine.BindKey(nodeName: name, property: property),
+      resolver: resolver,
     );
   }
   for (final channel in spec.pathChannels) {
@@ -176,27 +192,23 @@ engine.Animation? buildAnimation(
       channel.outTangents,
       length,
     );
-    channels.add(
-      engine.AnimationChannel(
-        bindTarget: engine.BindKey(
-          nodeName: name,
-          property: engine.AnimationProperty.path,
-          path: channel.path,
-        ),
-        resolver: engine.PropertyResolver.makePathTimeline(
-          channel.path,
-          times,
-          Float32List.sublistView(values, 0, length),
-          componentCount: componentCount,
-          interpolation: c.interpolation,
-          inTangents: c.inTangents,
-          outTangents: c.outTangents,
-        ),
+    yield engine.AnimationChannel(
+      bindTarget: engine.BindKey(
+        nodeName: name,
+        property: engine.AnimationProperty.path,
+        path: channel.path,
+      ),
+      resolver: engine.PropertyResolver.makePathTimeline(
+        channel.path,
+        times,
+        Float32List.sublistView(values, 0, length),
+        componentCount: componentCount,
+        interpolation: c.interpolation,
+        inTangents: c.inTangents,
+        outTangents: c.outTangents,
       ),
     );
   }
-  if (channels.isEmpty) return null;
-  return engine.Animation(name: spec.name, channels: channels);
 }
 
 typedef _Curve = ({

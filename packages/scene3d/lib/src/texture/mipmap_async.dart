@@ -4,6 +4,7 @@
 
 import 'dart:typed_data';
 
+import '../fscene/stream/streaming_budget.dart';
 import 'mipmap.dart';
 import 'web_time_slicer.dart';
 
@@ -12,18 +13,19 @@ import 'web_time_slicer.dart';
 /// downsamples.
 ///
 /// The synchronous [generateMipChain] stays for the sync realize path, which
-/// cannot await.
+/// cannot await. [budget] counts the part that runs on the calling thread.
 Future<List<MipLevel>> generateMipChainAsync(
   Uint8List pixels,
   int width,
   int height,
-  TextureContent content,
-) => computeOrSlice(_generateMipChain, (
-  pixels: pixels,
+  TextureContent content, {
+  StreamingBudget? budget,
+}) => computeOrSlice(_generateMipChain, (
+  pixels: bytesToSend(pixels),
   width: width,
   height: height,
   content: content,
-));
+), budget: budget);
 
 /// Isolate entry point. Pure Dart, no GPU.
 List<MipLevel> _generateMipChain(

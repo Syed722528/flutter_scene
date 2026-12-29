@@ -83,11 +83,15 @@ void debugResetDefaultComponentRegistry() => _defaultRegistry = null;
 /// [realizeSceneAsync] (which preloads them); the synchronous path falls back
 /// to placeholders. See [ResourceRealizer].
 Node realizeScene(SceneDocument document, {FsceneComponentRegistry? registry}) {
-  return _realizeWith(
+  final root = Node(name: 'root')..isImportRoot = true;
+  final steps = _realizeInto(
+    root,
     document,
     registry ?? defaultComponentRegistry(),
     ResourceRealizer(document),
   );
+  for (final _ in steps) {}
+  return root;
 }
 
 /// Realizes [document] into a live [Node] graph, first asynchronously loading
@@ -121,18 +125,29 @@ Future<Node> realizeSceneAsync(
     realizer = ResourceRealizer(document, bundle: bundle);
     await realizer.preload(budget: budget);
   }
-  return _realizeWith(
-    document,
-    registry ?? defaultComponentRegistry(),
-    realizer,
+  final root = Node(name: 'root')..isImportRoot = true;
+  if (isCancelled?.call() ?? false) return root;
+  await runSteps(
+    _realizeInto(
+      root,
+      document,
+      registry ?? defaultComponentRegistry(),
+      realizer,
+    ),
+    budget: budget,
+    isCancelled: isCancelled,
   );
+  return root;
 }
 
-Node _realizeWith(
+// Builds [document]'s graph under [root], in steps small enough to spread over
+// frames.
+Iterable<void> _realizeInto(
+  Node root,
   SceneDocument document,
   FsceneComponentRegistry reg,
   ResourceRealizer resources,
-) {
+) sync* {
   final context = RealizeContext(document, resources: resources);
 
   // First pass: a bare node per spec (no children, no components yet).
@@ -163,6 +178,7 @@ Node _realizeWith(
       }
     }
     nodes[spec.id] = node;
+    yield null;
   }
 
   // Second pass: wire children and realize components now that every node
@@ -176,8 +192,13 @@ Node _realizeWith(
         continue;
       }
       node.add(child);
+      yield null;
     }
     for (final componentSpec in spec.components) {
+      // The slow part of a mesh component, which may have many primitives.
+      if (reg.codecFor(componentSpec.type) != null) {
+        yield* resources.realizeReferences(componentSpec);
+      }
       final component = reg.realize(componentSpec, context);
       if (component == null) {
         debugPrint(
@@ -186,14 +207,14 @@ Node _realizeWith(
         continue;
       }
       node.addComponent(component);
+      yield null;
     }
   }
 
   // Cross-node component resolution (for example material-variant bindings
   // into mesh primitives) runs once every component exists.
-  context.runAfterRealize();
+  yield* context.runAfterRealizeInSteps();
 
-  final root = Node(name: 'root')..isImportRoot = true;
   for (final rootId in document.roots) {
     final node = nodes[rootId];
     if (node == null) {
@@ -201,13 +222,12 @@ Node _realizeWith(
       continue;
     }
     root.add(node);
+    yield null;
   }
 
   // Bind skins and attach animations now that every node exists under the
   // root (animations resolve their targets by node name within the tree).
-  realizeSkinsAndAnimations(document, root, nodes);
-
-  return root;
+  yield* realizeSkinsAndAnimations(document, root, nodes);
 }
 
 /// Serializes the live [Node] graph rooted at [root] into a new

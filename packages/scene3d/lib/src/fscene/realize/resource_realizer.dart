@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:collection/collection.dart' show DeepCollectionEquality;
@@ -23,6 +24,7 @@ import 'package:scene3d/src/geometry/morphed_geometry.dart';
 import 'package:scene3d/src/geometry/primitives.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene3d/src/texture/texture2d.dart';
+import 'package:scene3d/src/texture/texture_upload.dart';
 import 'package:scene3d/src/importer/constants.dart';
 import 'package:scene3d/src/material/material.dart';
 import 'package:scene3d/src/material/parallax_silhouette.dart';
@@ -40,6 +42,9 @@ import 'package:scene3d/src/texture/mipmap_async.dart';
 /// asset bundle (the editor loads a user-imported image from disk). Returns
 /// null to fall back to the asset bundle (the in-bundle example assets).
 typedef TextureAssetLoader = Future<gpu.HostImage?> Function(AssetRef asset);
+
+// A geometry, and what is left to do before it can draw.
+typedef _PartGeometry = ({Geometry geometry, Queue<void Function()> copies});
 
 /// Loads a compiled `.fmat` material from outside the active asset bundle.
 typedef FmatMaterialLoader = Future<FmatMaterial> Function(AssetRef asset);
@@ -70,7 +75,9 @@ class ResourceRealizer {
        _geometries = {},
        _materials = {},
        _textures = {},
-       _environments = {};
+       _environments = {},
+       _partGeometries = {},
+       _loading = {};
 
   /// Creates a realizer over [document] that shares everything [other] has
   /// realized or will realize, in both directions.
@@ -87,7 +94,9 @@ class ResourceRealizer {
       _geometries = other._geometries,
       _materials = other._materials,
       _textures = other._textures,
-      _environments = other._environments;
+      _environments = other._environments,
+      _partGeometries = other._partGeometries,
+      _loading = other._loading;
 
   /// The document whose resources are realized.
   final SceneDocument document;
@@ -110,6 +119,12 @@ class ResourceRealizer {
   final Map<LocalId, Material> _materials;
   final Map<LocalId, gpu.Texture> _textures;
   final Map<LocalId, EnvironmentSettings> _environments;
+
+  // Geometry whose data [realizeReferences] has not all copied yet.
+  final Map<LocalId, _PartGeometry> _partGeometries;
+
+  // What [preload] is loading now, so that two at once load each resource once.
+  final Map<LocalId, Future<void>> _loading;
 
   /// Carries realized resources over from [previous] (the realizer the live
   /// scene was built with) for every resource whose spec and payload bytes
@@ -208,11 +223,70 @@ class ResourceRealizer {
 
   /// The live geometry for resource [id], realized and memoized on first use.
   /// The result is stamped with its origin so the serializer can recover it.
-  Geometry geometry(LocalId id) => _geometries[id] ??= tagResourceOrigin(
-    _buildGeometryOrPlaceholder(id),
-    document,
-    id,
-  );
+  Geometry geometry(LocalId id) {
+    final part = _partGeometries.remove(id);
+    if (part != null) {
+      for (final copy in part.copies) {
+        copy();
+      }
+      return _geometries[id] ??= part.geometry;
+    }
+    return _geometries[id] ??= tagResourceOrigin(
+      _buildGeometryOrPlaceholder(id),
+      document,
+      id,
+    );
+  }
+
+  /// Realizes the geometry and materials [spec] refers to in small steps, so
+  /// that realizing the component itself finds them ready.
+  Iterable<void> realizeReferences(ComponentSpec spec) =>
+      _realizeReferencesIn(spec.properties.values);
+
+  Iterable<void> _realizeReferencesIn(Iterable<PropertyValue> values) sync* {
+    for (final value in values) {
+      switch (value) {
+        case ListValue(:final values):
+          yield* _realizeReferencesIn(values);
+        case MapValue(:final values):
+          yield* _realizeReferencesIn(values.values);
+        case ResourceRefValue(:final id):
+          switch (document.resource(id)) {
+            case GeometryResource():
+              yield* _realizeGeometryInSteps(id);
+            case MaterialResource() when !_materials.containsKey(id):
+              material(id);
+              yield null;
+            default:
+              break;
+          }
+        default:
+          break;
+      }
+    }
+  }
+
+  Iterable<void> _realizeGeometryInSteps(LocalId id) sync* {
+    while (!_geometries.containsKey(id)) {
+      final part = _partGeometries[id];
+      if (part == null) {
+        final copies = <void Function()>[];
+        final geometry = buildGeometryInPieces(
+          copies,
+          () =>
+              tagResourceOrigin(_buildGeometryOrPlaceholder(id), document, id),
+        );
+        _partGeometries[id] = (geometry: geometry, copies: Queue.of(copies));
+      } else if (part.copies.isNotEmpty) {
+        // Another realization of the same document may be at this one too, and
+        // then they take turns.
+        part.copies.removeFirst()();
+      } else {
+        geometry(id);
+      }
+      yield null;
+    }
+  }
 
   // Builds geometry [id], degrading to a small placeholder cuboid (with a
   // warning) rather than failing the whole scene realize when the resource is
@@ -248,16 +322,16 @@ class ResourceRealizer {
       if (value case ResourceRefValue(:final id)) {
         final textureResource = document.resource(id);
         if (textureResource is TextureResource && !_textures.containsKey(id)) {
-          await _preloadTexture(textureResource);
+          await _preloadTexture(textureResource, null);
         }
       }
     }
     _materials.remove(id);
     switch (resource.type) {
       case 'fmat':
-        await _preloadFmat(resource);
+        await _preloadFmat(resource, null);
       case 'physical':
-        await _preloadPhysical(resource);
+        await _preloadPhysical(resource, null);
       default:
         _materials[id] = tagResourceOrigin(_buildMaterial(id), document, id);
     }
@@ -307,37 +381,45 @@ class ResourceRealizer {
   /// (which build GPU prefilter cubes, the expensive part). The editor uses this
   /// to re-realize just a changed material without re-baking environments.
   ///
-  /// [budget] spreads the part that runs on the calling thread over frames.
+  /// [budget] spreads the part that runs on the calling thread over frames, and
+  /// limits how many resources load at a time, since decoded images wait in
+  /// memory for their turn to upload.
   Future<void> preload({
     bool includeEnvironments = true,
     StreamingBudget? budget,
   }) async {
     // Textures first: an fmat material's parameter overrides may reference a
     // texture resource, which must be decoded before the override resolves it.
-    final textures = <Future<void>>[];
+    final textures = <Future<void> Function()>[];
     for (final resource in document.resources.values) {
       // Every texture preloads, not only the ones the sync path cannot do at
       // all: an rgba8 payload realizes synchronously but builds its mip chain
       // on the calling thread, and preloading moves that off it. Entries
       // carried over by [adoptUnchanged] are already live.
       if (resource is TextureResource && !_textures.containsKey(resource.id)) {
-        textures.add(_preloadTexture(resource));
+        textures.add(
+          () => _loadOnce(resource.id, () => _preloadTexture(resource, budget)),
+        );
       }
     }
-    await Future.wait(textures);
+    await _loadAll(textures, budget);
 
-    final materials = <Future<void>>[];
+    final materials = <Future<void> Function()>[];
     for (final resource in document.resources.values) {
       if (resource is MaterialResource &&
           !_materials.containsKey(resource.id)) {
-        if (resource.type == 'fmat') {
-          materials.add(_preloadFmat(resource));
-        } else if (resource.type == 'physical') {
-          materials.add(_preloadPhysical(resource));
-        }
+        final load = switch (resource.type) {
+          'fmat' => _preloadFmat,
+          'physical' => _preloadPhysical,
+          _ => null,
+        };
+        if (load == null) continue;
+        materials.add(
+          () => _loadOnce(resource.id, () => load(resource, budget)),
+        );
       }
     }
-    await Future.wait(materials);
+    await _loadAll(materials, budget);
 
     // Environments are GPU-bound and async (they build prefilter cubes and may
     // load image assets), so realize them here and cache the result for the
@@ -346,37 +428,75 @@ class ResourceRealizer {
     for (final resource in document.resources.values) {
       if (resource is EnvironmentResource &&
           !_environments.containsKey(resource.id)) {
-        // Origin-tagged below so a component holding the realized settings
-        // can recover the source resource at serialize time.
-        _environments[resource.id] = tagResourceOrigin(
-          await realizeEnvironmentSettings(
-            environment: resource.environment,
-            environmentIntensity: resource.environmentIntensity,
-            exposure: resource.exposure,
-            toneMapping: resource.toneMapping,
-            agxWhite: resource.agxWhite,
-            agxContrast: resource.agxContrast,
-            environmentRotationY: resource.environmentRotationY,
-            environmentMirrorZ: resource.environmentMirrorZ,
-            radianceCubeSize: resource.radianceCubeSize,
-            skybox: resource.skybox,
-            skyEnvironment: resource.skyEnvironment,
-            effects: resource.effects,
-            bundle: bundle,
-            environmentLoader: environmentLoader,
-            payloadLookup: document.payload,
-          ),
-          document,
+        await _loadOnce(
           resource.id,
+          () => _preloadEnvironment(resource, budget),
         );
       }
     }
   }
 
-  Future<void> _preloadTexture(TextureResource res) async {
+  Future<void> _loadOnce(LocalId id, Future<void> Function() load) =>
+      _loading[id] ??= load().whenComplete(() {
+        _loading.remove(id);
+      });
+
+  static Future<void> _loadAll(
+    List<Future<void> Function()> loads,
+    StreamingBudget? budget,
+  ) {
+    var next = 0;
+    Future<void> loadNext() async {
+      while (next < loads.length) {
+        await loads[next++]();
+      }
+    }
+
+    final atATime = budget == null ? loads.length : _budgetedLoads;
+    return Future.wait([
+      for (var i = 0; i < atATime && i < loads.length; i++) loadNext(),
+    ]);
+  }
+
+  static const int _budgetedLoads = 4;
+
+  Future<void> _preloadEnvironment(
+    EnvironmentResource resource,
+    StreamingBudget? budget,
+  ) async {
+    // Origin-tagged so a component holding the realized settings can recover
+    // the source resource at serialize time.
+    _environments[resource.id] = tagResourceOrigin(
+      await realizeEnvironmentSettings(
+        environment: resource.environment,
+        environmentIntensity: resource.environmentIntensity,
+        exposure: resource.exposure,
+        toneMapping: resource.toneMapping,
+        agxWhite: resource.agxWhite,
+        agxContrast: resource.agxContrast,
+        environmentRotationY: resource.environmentRotationY,
+        environmentMirrorZ: resource.environmentMirrorZ,
+        radianceCubeSize: resource.radianceCubeSize,
+        skybox: resource.skybox,
+        skyEnvironment: resource.skyEnvironment,
+        effects: resource.effects,
+        bundle: bundle,
+        environmentLoader: environmentLoader,
+        payloadLookup: document.payload,
+        budget: budget,
+      ),
+      document,
+      resource.id,
+    );
+  }
+
+  Future<void> _preloadTexture(
+    TextureResource res,
+    StreamingBudget? budget,
+  ) async {
     try {
       _textures[res.id] = tagResourceOrigin(
-        await _loadTextureAsync(res),
+        await _loadTextureAsync(res, budget),
         document,
         res.id,
       );
@@ -386,17 +506,23 @@ class ResourceRealizer {
     }
   }
 
-  Future<gpu.Texture> _loadTextureAsync(TextureResource res) async {
+  Future<gpu.Texture> _loadTextureAsync(
+    TextureResource res,
+    StreamingBudget? budget,
+  ) async {
     final content = textureContentFromName(res.content);
     final asset = res.asset;
     if (asset != null) {
       // Prefer a disk-loaded image (an editor-imported texture under
       // `imported/`); fall back to the asset bundle for in-bundle assets.
       final loaded = await textureLoader?.call(asset);
-      if (loaded != null) return _mippedTextureFromImage(loaded, content);
+      if (loaded != null) {
+        return _mippedTextureFromImage(loaded, content, budget);
+      }
       return _textureFromEncoded(
         await bytesFromAsset(asset.key, bundle: bundle),
         content,
+        budget,
       );
     }
     final payload = document.payload(res.payload!);
@@ -404,7 +530,11 @@ class ResourceRealizer {
     // KTX2 block payloads carry their own mip chain and transcode off the main
     // isolate; the rest build one here, also off the main isolate.
     if (payload?.format == 'ktx2') {
-      return gpuTextureFromAnyKtx2Async(bytes, content: content);
+      return gpuTextureFromAnyKtx2Async(
+        bytes,
+        content: content,
+        budget: budget,
+      );
     }
     if (payload?.format == 'rgba8') {
       final width = payload!.width;
@@ -419,9 +549,10 @@ class ResourceRealizer {
         width,
         height,
         content,
+        budget,
       );
     }
-    return _textureFromEncoded(bytes, content);
+    return _textureFromEncoded(bytes, content, budget);
   }
 
   // The backend decodes and mips the image itself where it can (the web);
@@ -429,12 +560,14 @@ class ResourceRealizer {
   Future<gpu.Texture> _textureFromEncoded(
     Uint8List bytes,
     TextureContent content,
+    StreamingBudget? budget,
   ) async {
+    if (budget != null && budget.isSpent) await budget.nextFrame();
     final direct = await gpuTextureFromEncodedBytes(bytes, content: content);
     if (direct != null) return direct;
     final image = await hostImageFromBytes(bytes);
     try {
-      return await _mippedTextureFromImage(image, content);
+      return await _mippedTextureFromImage(image, content, budget);
     } finally {
       gpu.gpuHost.disposeImage(image);
     }
@@ -445,6 +578,7 @@ class ResourceRealizer {
   Future<gpu.Texture> _mippedTextureFromImage(
     gpu.HostImage image,
     TextureContent content,
+    StreamingBudget? budget,
   ) async {
     final bytes = await gpu.gpuHost.readImage(
       image,
@@ -454,7 +588,13 @@ class ResourceRealizer {
       throw FsceneFormatException('Failed to read RGBA data from an image');
     }
     final (width, height) = gpu.gpuHost.imageSize(image);
-    return _mippedTexture(bytes.buffer.asUint8List(), width, height, content);
+    return _mippedTexture(
+      bytes.buffer.asUint8List(),
+      width,
+      height,
+      content,
+      budget,
+    );
   }
 
   Future<gpu.Texture> _mippedTexture(
@@ -462,15 +602,28 @@ class ResourceRealizer {
     int width,
     int height,
     TextureContent content,
-  ) async => uploadMipLevels(
-    mipChainsAreSampled
-        ? await generateMipChainAsync(pixels, width, height, content)
-        : <MipLevel>[MipLevel(width, height, pixels)],
-    width,
-    height,
-  );
+    StreamingBudget? budget,
+  ) async {
+    final levels = mipChainsAreSampled
+        ? await generateMipChainAsync(
+            pixels,
+            width,
+            height,
+            content,
+            budget: budget,
+          )
+        : <MipLevel>[MipLevel(width, height, pixels)];
+    return uploadTextureWithin(
+      budget,
+      () => beginMipLevelUpload(levels, width, height),
+    );
+  }
 
-  Future<void> _preloadFmat(MaterialResource res) async {
+  Future<void> _preloadFmat(
+    MaterialResource res,
+    StreamingBudget? budget,
+  ) async {
+    if (budget != null && budget.isSpent) await budget.nextFrame();
     final asset = res.asset;
     if (asset == null) {
       debugPrint('fscene: fmat material ${res.id} has no asset; using unlit');
@@ -485,6 +638,7 @@ class ResourceRealizer {
       final material = fmatMaterialLoader == null
           ? await loadFmatMaterialUnrecorded(asset.key, bundle: bundle)
           : await fmatMaterialLoader!(asset);
+      if (budget != null && budget.isSpent) await budget.nextFrame();
       _withCommonProperties(
         material,
         res,
@@ -509,7 +663,11 @@ class ResourceRealizer {
     }
   }
 
-  Future<void> _preloadPhysical(MaterialResource res) async {
+  Future<void> _preloadPhysical(
+    MaterialResource res,
+    StreamingBudget? budget,
+  ) async {
+    if (budget != null && budget.isSpent) await budget.nextFrame();
     try {
       final material = await PhysicallyBasedMaterial.fromDescriptor(
         _physicalDescriptor(res),
