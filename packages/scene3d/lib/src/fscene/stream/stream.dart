@@ -14,6 +14,9 @@ import 'package:scene/scene.dart';
 import 'package:scene3d/src/fscene/realize/component_codec.dart';
 import 'package:scene3d/src/fscene/realize/lazy_subtree.dart';
 import 'package:scene3d/src/fscene/realize/realize.dart';
+import 'package:scene3d/src/fscene/stream/prefab_templates.dart';
+import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
+import 'package:scene3d/src/fscene/stream/subtree_content.dart';
 import 'package:scene3d/src/node.dart';
 
 /// Whether [node] is a lazy prefab placeholder.
@@ -23,40 +26,77 @@ bool isLazySubtree(Node node) => lazyInstanceOf(node) != null;
 bool isSubtreeLoaded(Node node) =>
     lazyInstanceOf(node) != null && node.children.isNotEmpty;
 
-/// Instantiates a lazy placeholder [node]'s prefab content under it.
+/// Builds a lazy placeholder [node]'s prefab content without attaching it.
 ///
 /// [load] resolves the referenced prefab document (the same loader `loadScene`
-/// uses). No-op if [node] is not a lazy placeholder or is already loaded.
+/// uses). [templates] shares what is built with other placeholders of the same
+/// prefab, [budget] spreads the work over frames, and [isCancelled] is checked
+/// between steps. Returns null when cancelled, or when [node] is not a lazy
+/// placeholder.
+/// {@category Assets and loading}
+Future<SubtreeContent?> prepareSubtree(
+  Node node, {
+  required AsyncPrefabLoader load,
+  FsceneComponentRegistry? registry,
+  AssetSource? bundle,
+  PrefabTemplates? templates,
+  StreamingBudget? budget,
+  bool Function()? isCancelled,
+}) async {
+  final spec = lazyInstanceOf(node);
+  if (spec == null) {
+    debugPrint('fscene: loading a node that is not a lazy placeholder');
+    return null;
+  }
+  final template = templates == null
+      ? await buildPrefabTemplate(
+          spec,
+          load: load,
+          bundle: bundle,
+          budget: budget,
+        )
+      : await templates.obtain(
+          spec,
+          load: load,
+          bundle: bundle,
+          budget: budget,
+        );
+  if (isCancelled?.call() ?? false) return null;
+  final realized = await realizeSceneAsync(
+    template.document,
+    registry: registry,
+    bundle: bundle,
+    resources: template.resources,
+    budget: budget,
+    isCancelled: isCancelled,
+  );
+  if (isCancelled?.call() ?? false) return null;
+  final nodes = List<Node>.of(realized.children);
+  realized.removeAll();
+  return SubtreeContent(nodes, keepAlive: template);
+}
+
+/// Instantiates a lazy placeholder [node]'s prefab content under it.
+///
+/// [prepareSubtree] followed by attaching the result. No-op if [node] is not a
+/// lazy placeholder or is already loaded.
 Future<void> loadSubtree(
   Node node, {
   required AsyncPrefabLoader load,
   FsceneComponentRegistry? registry,
   AssetSource? bundle,
+  PrefabTemplates? templates,
 }) async {
-  final spec = lazyInstanceOf(node);
-  if (spec == null) {
-    debugPrint('fscene: loadSubtree on a node that is not a lazy placeholder');
-    return;
-  }
   if (node.children.isNotEmpty) return; // already loaded
-
-  // Expand the instance in isolation at identity. The placeholder already
-  // carries the placement, and the
-  // realized content inherits the placeholder's frame from its ancestors.
-  final host = SceneDocument();
-  host.addNode(NodeSpec(id: host.newId(), instance: _eager(spec)), root: true);
-  final composed = await composeSceneAsync(host, load: load);
-  final realized = await realizeSceneAsync(
-    composed,
+  final content = await prepareSubtree(
+    node,
+    load: load,
     registry: registry,
     bundle: bundle,
+    templates: templates,
   );
-  // Another load of this placeholder finished first.
-  if (node.children.isNotEmpty) return;
-  for (final child in List<Node>.of(realized.children)) {
-    realized.remove(child);
-    node.add(child);
-  }
+  // Does nothing if another load of this placeholder finished first.
+  if (content != null) await attachSubtree(node, content);
 }
 
 /// Detaches a loaded lazy subtree [node]'s content; it can be loaded again with
@@ -68,9 +108,5 @@ void unloadSubtree(Node node) {
     );
     return;
   }
-  node.removeAll();
+  detachSubtreeNow(node);
 }
-
-// The same instance, but eager, so composeScene expands it.
-PrefabInstanceSpec _eager(PrefabInstanceSpec spec) =>
-    spec.copyWith(load: LoadPolicy.eager);

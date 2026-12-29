@@ -14,6 +14,8 @@ import '../fscene/realize/stage.dart';
 import '../fscene/reload/reload.dart';
 import '../fscene/source/source_scene_loader.dart';
 import '../fscene/stream/stream.dart' as stream;
+import '../fscene/stream/streaming_budget.dart';
+import '../fscene/stream/subtree_content.dart';
 import '../hot_reload/hot_reload_coordinator.dart';
 import '../node.dart';
 import '../scene.dart';
@@ -475,17 +477,43 @@ final class SceneRegistry {
     AssetSource? bundle,
     FsceneComponentRegistry? registry,
   }) async {
+    if (node.children.isNotEmpty) return; // already loaded
+    final content = await prepareSubtree(
+      node,
+      package: package,
+      bundle: bundle,
+      registry: registry,
+    );
+    if (content != null) await attachSubtree(node, content);
+  }
+
+  /// Builds a lazy placeholder [node]'s content like [loadSubtree], hot reload
+  /// included, but does not attach it. See `prepareSubtree`.
+  Future<SubtreeContent?> prepareSubtree(
+    Node node, {
+    String? package,
+    AssetSource? bundle,
+    FsceneComponentRegistry? registry,
+    StreamingBudget? budget,
+    bool Function()? isCancelled,
+  }) async {
     // Debug source-direct mode: stream subtree content from project sources
     // the way loadScene reads whole scenes from them.
     final source = bundle == null ? activeSceneSourceLoader() : null;
     final assetBundle = source?.bundle ?? bundle ?? defaultAssetSource;
 
-    Future<Set<String>> streamIn(Node target) async {
+    Future<(SubtreeContent?, Set<String>)> prepare(
+      Node target, {
+      StreamingBudget? budget,
+      bool Function()? isCancelled,
+    }) async {
       final seen = <String>{};
-      await stream.loadSubtree(
+      final content = await stream.prepareSubtree(
         target,
         registry: registry,
         bundle: assetBundle,
+        budget: budget,
+        isCancelled: isCancelled,
         load: (ref) {
           if (source != null && source.isSourceKey(ref.key)) {
             return source.readDocument(ref.key, seen);
@@ -500,11 +528,15 @@ final class SceneRegistry {
           ).then((document) => _resolveRefs(document, key));
         },
       );
-      return seen;
+      return (content, seen);
     }
 
-    final seen = await streamIn(node);
-    if (seen.isEmpty) return;
+    final (content, seen) = await prepare(
+      node,
+      budget: budget,
+      isCancelled: isCancelled,
+    );
+    if (seen.isEmpty) return content;
 
     // Register once per placeholder; later loads just refresh the tracked
     // dependency set (debug only; a no-op registration in release).
@@ -513,7 +545,7 @@ final class SceneRegistry {
       existing
         ..clear()
         ..addAll(seen);
-      return;
+      return content;
     }
     final dependencies = {...seen};
     _streamedDependencies[node] = dependencies;
@@ -531,13 +563,15 @@ final class SceneRegistry {
         if (placeholder == null || !stream.isSubtreeLoaded(placeholder)) {
           return;
         }
+        final (fresh, refreshed) = await prepare(placeholder);
         stream.unloadSubtree(placeholder);
-        final refreshed = await streamIn(placeholder);
+        if (fresh != null) await attachSubtree(placeholder, fresh);
         dependencies
           ..clear()
           ..addAll(refreshed);
       },
     );
+    return content;
   }
 
   Future<SceneDocument> _readDocument(String key, AssetSource bundle) async {
@@ -677,6 +711,29 @@ Future<void> loadSceneSubtree(
     package: package,
     bundle: bundle,
     registry: registry,
+  );
+}
+
+/// Builds a lazy placeholder [node]'s prefab content like [loadSceneSubtree],
+/// without attaching it. What a `SubtreeStreamingComponent` loads with unless
+/// it is given a loader.
+/// {@category Assets and loading}
+Future<SubtreeContent?> prepareSceneSubtree(
+  Node node, {
+  String? package,
+  AssetSource? bundle,
+  FsceneComponentRegistry? registry,
+  StreamingBudget? budget,
+  bool Function()? isCancelled,
+}) async {
+  final sceneRegistry = await _sharedSceneRegistry(bundle);
+  return sceneRegistry.prepareSubtree(
+    node,
+    package: package,
+    bundle: bundle,
+    registry: registry,
+    budget: budget,
+    isCancelled: isCancelled,
   );
 }
 

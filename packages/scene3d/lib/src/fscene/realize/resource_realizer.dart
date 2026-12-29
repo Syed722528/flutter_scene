@@ -14,6 +14,7 @@ import 'package:scene3d/src/fscene/realize/stage.dart'
 import 'package:scene3d/src/fscene/realize/property_read.dart';
 import 'package:scene3d/src/fscene/realize/resource_origin.dart';
 import 'package:scene3d/src/fscene/realize/views.dart';
+import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
 import 'package:scene3d/src/fmat/material_registry.dart';
 import 'package:scene3d/src/geometry/geometry.dart';
 import 'package:scene3d/src/geometry/interleaved_layout.dart';
@@ -284,7 +285,12 @@ class ResourceRealizer {
   /// Set [includeEnvironments] false to skip realizing [EnvironmentResource]s
   /// (which build GPU prefilter cubes, the expensive part). The editor uses this
   /// to re-realize just a changed material without re-baking environments.
-  Future<void> preload({bool includeEnvironments = true}) async {
+  ///
+  /// [budget] spreads the part that runs on the calling thread over frames.
+  Future<void> preload({
+    bool includeEnvironments = true,
+    StreamingBudget? budget,
+  }) async {
     // Textures first: an fmat material's parameter overrides may reference a
     // texture resource, which must be decoded before the override resolves it.
     final textures = <Future<void>>[];

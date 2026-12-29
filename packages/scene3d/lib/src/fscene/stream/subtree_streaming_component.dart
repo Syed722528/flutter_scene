@@ -5,16 +5,38 @@ import 'package:scene_core/src/base/foundation.dart';
 import 'package:vector_math/vector_math.dart';
 
 import 'package:scene3d/src/components/component.dart';
-import 'package:scene3d/src/fscene/stream/stream.dart';
+import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
+import 'package:scene3d/src/fscene/stream/streaming_focus.dart';
+import 'package:scene3d/src/fscene/stream/subtree_content.dart';
+import 'package:scene3d/src/fscene/stream/subtree_stand_ins.dart';
 import 'package:scene3d/src/importer/scene_registry.dart';
 import 'package:scene3d/src/node.dart';
 import 'package:scene3d/src/render/render_scene.dart';
 
-/// Loads the content of one lazy placeholder, completing once it is attached.
-///
-/// Usually `loadSceneSubtree` or `loadSubtree` with its arguments filled in.
+/// One load a [SubtreeStreamingComponent] asks its [SubtreeLoader] for.
 /// {@category Assets and loading}
-typedef SubtreeLoader = Future<void> Function(Node placeholder);
+class SubtreeRequest {
+  SubtreeRequest._(this.placeholder, this.budget);
+
+  /// The lazy placeholder to build content for.
+  final Node placeholder;
+
+  /// The frame time to spend on it.
+  final StreamingBudget budget;
+
+  /// Whether the content is no longer wanted. A loader may check it between
+  /// steps and return null early.
+  bool get isCancelled => _isCancelled;
+  bool _isCancelled = false;
+}
+
+/// Builds the content of one lazy placeholder, without attaching it.
+///
+/// Usually `prepareSceneSubtree` or `prepareSubtree` with its arguments filled
+/// in. Null stands for no content.
+/// {@category Assets and loading}
+typedef SubtreeLoader =
+    Future<SubtreeContent?> Function(SubtreeRequest request);
 
 /// Streams a large world by distance: loads the lazy prefab placeholders under
 /// its node as the camera comes near them, and unloads them again behind it.
@@ -33,6 +55,12 @@ typedef SubtreeLoader = Future<void> Function(Node placeholder);
 /// viewpoint is farther than [unloadDistance]. The gap between the two keeps a
 /// camera that hovers on the boundary from loading and unloading repeatedly.
 ///
+/// With a [showDistance] below [loadDistance], content loads ahead of time and
+/// stays out of the scene until a viewpoint is that near. It then costs memory,
+/// but no drawing, updating, or physics, and appears without a wait.
+///
+/// The work this takes on the UI thread is spread over frames by [budget].
+///
 /// Distance is measured to the placeholder's origin unless [boundsOf] gives it
 /// a box, which a large prefab, or one whose content sits away from its origin,
 /// needs.
@@ -42,30 +70,46 @@ typedef SubtreeLoader = Future<void> Function(Node placeholder);
 /// [SubtreeStreamingComponent] handles its own subtree, so one group can stream
 /// farther than another.
 ///
-/// Unloading detaches content and drops the engine's references to it. Its
-/// memory comes back when it is garbage collected.
+/// Unloading drops the engine's references to content. Its memory comes back
+/// when it is garbage collected.
 /// {@category Assets and loading}
 class SubtreeStreamingComponent extends Component {
   /// Creates a component that streams the placeholders under its node.
   SubtreeStreamingComponent({
     required double loadDistance,
+    double? showDistance,
     double? unloadMargin,
     int maxConcurrentLoads = 2,
+    double lookAhead = 0,
     this.retryDelay = 5.0,
+    StreamingBudget? budget,
     SubtreeLoader? loader,
+    this.standIns,
     this.viewpoints,
     this.boundsOf,
-    this.onLoaded,
-    this.onUnloading,
+    this.onShown,
+    this.onHiding,
     this.onLoadError,
   }) : assert(loadDistance >= 0),
+       assert(showDistance == null || showDistance >= 0),
        assert(unloadMargin == null || unloadMargin >= 0),
        assert(maxConcurrentLoads > 0),
+       assert(lookAhead >= 0),
        assert(retryDelay >= 0),
        _loadDistance = loadDistance,
+       _showDistance = showDistance,
        _unloadMargin = unloadMargin,
        _maxConcurrentLoads = maxConcurrentLoads,
-       _loader = loader ?? loadSceneSubtree;
+       _focus = StreamingFocus(lookAhead: lookAhead),
+       budget = budget ?? StreamingBudget(),
+       _loader = loader ?? _loadFromAssets;
+
+  static Future<SubtreeContent?> _loadFromAssets(SubtreeRequest request) =>
+      prepareSceneSubtree(
+        request.placeholder,
+        budget: request.budget,
+        isCancelled: () => request.isCancelled,
+      );
 
   double _loadDistance;
 
@@ -76,44 +120,68 @@ class SubtreeStreamingComponent extends Component {
     _loadDistance = value;
   }
 
+  double? _showDistance;
+
+  /// How near a viewpoint must be for loaded content to be in the scene. Null,
+  /// the default, shows content as soon as it has loaded, as does anything
+  /// above [loadDistance].
+  double? get showDistance => _showDistance;
+  set showDistance(double? value) {
+    assert(value == null || value >= 0);
+    _showDistance = value;
+  }
+
   double? _unloadMargin;
 
-  /// How much farther than [loadDistance] loaded content is kept. Null, the
-  /// default, keeps a fifth of [loadDistance].
+  /// How much farther than [loadDistance] loaded content is kept, and than
+  /// [showDistance] shown content. Null, the default, is a fifth of
+  /// [loadDistance].
   double? get unloadMargin => _unloadMargin;
   set unloadMargin(double? value) {
     assert(value == null || value >= 0);
     _unloadMargin = value;
   }
 
+  double get _margin => _unloadMargin ?? _loadDistance * 0.2;
+
   /// The distance past which loaded content unloads.
-  double get unloadDistance =>
-      _loadDistance + (_unloadMargin ?? _loadDistance * 0.2);
+  double get unloadDistance => _loadDistance + _margin;
 
   int _maxConcurrentLoads;
 
   /// How many placeholders load at the same time.
-  ///
-  /// Content is built on the UI thread as each load finishes, so a low number
-  /// spreads that work over more frames.
   int get maxConcurrentLoads => _maxConcurrentLoads;
   set maxConcurrentLoads(int value) {
     assert(value > 0);
     _maxConcurrentLoads = value;
   }
 
+  /// How many seconds of the viewpoints' present motion to load ahead for.
+  double get lookAhead => _focus.lookAhead;
+  set lookAhead(double value) {
+    assert(value >= 0);
+    _focus.lookAhead = value;
+  }
+
   /// Seconds to wait before trying a failed load again while still in range.
   double retryDelay;
 
+  /// The time streaming may take from each frame.
+  final StreamingBudget budget;
+
   final SubtreeLoader _loader;
+
+  /// What is drawn for placeholders whose content is not shown, or null for
+  /// nothing.
+  final SubtreeStandIns? standIns;
 
   /// The world-space points to stream around, or null for the camera the scene
   /// renders through.
   ///
-  /// Supply it for split screen (one point per player) or to stream around
-  /// something other than the camera. While it returns nothing, nothing loads
-  /// or unloads.
-  Iterable<Vector3> Function()? viewpoints;
+  /// Supply it for split screen (one point per player, always in the same
+  /// order) or to stream around something other than the camera. While it
+  /// returns nothing, nothing loads or unloads.
+  Iterable<StreamingViewpoint> Function()? viewpoints;
 
   /// The box a placeholder's content fills, in the placeholder's local space,
   /// or null to measure to its origin.
@@ -121,15 +189,17 @@ class SubtreeStreamingComponent extends Component {
   /// Read once for each placeholder, when it is found.
   final Aabb3? Function(Node placeholder)? boundsOf;
 
-  /// Called after this component loads a placeholder's content.
-  void Function(Node placeholder)? onLoaded;
+  /// Called after a placeholder's content is in the scene.
+  void Function(Node placeholder)? onShown;
 
-  /// Called just before this component unloads a placeholder's content.
-  void Function(Node placeholder)? onUnloading;
+  /// Called just before a placeholder's content leaves the scene.
+  void Function(Node placeholder)? onHiding;
 
   /// Called when a load throws. Null prints the error in debug builds.
   void Function(Node placeholder, Object error, StackTrace stackTrace)?
   onLoadError;
+
+  final StreamingFocus _focus;
 
   Map<Node, _Placeholder> _placeholders = Map.identity();
 
@@ -140,41 +210,62 @@ class SubtreeStreamingComponent extends Component {
   // update.
   final List<_Placeholder> _waiting = [];
 
-  final List<Vector3> _eyes = [];
   double _time = 0;
   int _loadingCount = 0;
+
+  // Contents being attached or detached.
+  int _movingCount = 0;
   bool _upToDate = false;
 
   /// How many placeholders are loading now.
   int get loadingCount => _loadingCount;
 
-  /// How many of the placeholders found so far have content.
-  int get loadedCount =>
-      _placeholders.values.where((entry) => entry.isLoaded).length;
+  /// How many of the placeholders found so far have loaded content, whether or
+  /// not it is shown.
+  int get loadedCount => _placeholders.values
+      .where((entry) => entry.state.index >= _State.ready.index)
+      .length;
 
-  /// Whether everything in range has loaded, for a loading screen to wait on.
+  /// How many of the placeholders found so far have content in the scene.
+  int get shownCount =>
+      _placeholders.values.where((entry) => entry.state == _State.shown).length;
+
+  /// Whether everything in range has loaded and is shown where it should be,
+  /// for a loading screen to wait on.
   ///
   /// False until the first update that has a viewpoint. A placeholder whose
   /// load failed does not hold it back.
-  bool get isSettled => _upToDate && _loadingCount == 0 && _waiting.isEmpty;
+  bool get isSettled =>
+      _upToDate && _loadingCount == 0 && _movingCount == 0 && _waiting.isEmpty;
 
   @override
-  void onMount() => node.internalRenderScene?.markLazyPlaceholdersChanged();
+  void onMount() {
+    budget.onFrameNeeded = _wake;
+    node.internalRenderScene?.markLazyPlaceholdersChanged();
+    standIns?.mount(node);
+  }
 
   @override
   void onUnmount() {
     node.internalRenderScene?.markLazyPlaceholdersChanged();
+    standIns?.unmount();
     // A load still running keeps its entry, so mounting again does not start
     // the same load twice.
-    _placeholders.removeWhere((_, entry) => !entry.loading);
+    _placeholders.removeWhere((_, entry) {
+      entry.request?._isCancelled = true;
+      return !entry.isBusy;
+    });
     _revision = null;
     _waiting.clear();
+    _focus.reset();
     _upToDate = false;
+    budget.release();
   }
 
   @override
   void update(double deltaSeconds) {
     _time += deltaSeconds;
+    budget.beginFrame();
     final scene = node.internalRenderScene!;
     if (_revision != scene.lazyPlaceholdersRevision) {
       _revision = scene.lazyPlaceholdersRevision;
@@ -182,49 +273,84 @@ class SubtreeStreamingComponent extends Component {
     }
 
     _waiting.clear();
-    _readViewpoints(scene);
-    if (_eyes.isEmpty) {
+    _focus.update(_readViewpoints(scene), deltaSeconds);
+    if (_focus.isEmpty) {
       _upToDate = false;
       return;
     }
 
     final unloadDistance = this.unloadDistance;
+    final showDistance = math.min(_showDistance ?? _loadDistance, loadDistance);
+    final hideDistance = showDistance + _margin;
     // Collected first and acted on after the loop, since the callbacks are
     // free to change the scene.
-    List<_Placeholder>? unloads;
+    List<_Placeholder>? hides;
+    List<_Placeholder>? shows;
     for (final entry in _placeholders.values) {
-      if (entry.loading) continue;
-      final distance = entry.distance = entry.distanceTo(_eyes);
-      if (distance > unloadDistance) {
-        entry.retryAt = 0;
-        if (entry.isLoaded) (unloads ??= []).add(entry);
-      } else if (distance <= _loadDistance &&
-          !entry.isLoaded &&
-          entry.retryAt <= _time) {
-        _waiting.add(entry);
+      entry.extent.update(entry.node);
+      if (entry.syncWithNode()) {
+        standIns?.setContentShown(entry.node, entry.state == _State.shown);
+      }
+      final distance = _focus.distanceTo(entry.extent);
+      final reach = _focus.reachOf(entry.extent, distance);
+      // Content that is on its way or just passed is worth keeping, so both
+      // distances have to say it is not needed.
+      final unwanted = math.min(distance, reach) > unloadDistance;
+      if (unwanted) entry.retryAt = 0;
+      switch (entry.state) {
+        case _State.unloaded:
+          if (reach <= _loadDistance && entry.retryAt <= _time) {
+            entry.priority = _focus.priorityOf(entry.extent, distance);
+            _waiting.add(entry);
+          }
+        case _State.loading:
+          entry.request!._isCancelled = unwanted;
+        case _State.ready:
+          if (unwanted) {
+            entry.drop();
+          } else if (distance <= showDistance || _showDistance == null) {
+            entry.priority = _focus.priorityOf(entry.extent, distance);
+            (shows ??= []).add(entry);
+          }
+        case _State.shown:
+          if (_showDistance == null ? unwanted : distance > hideDistance) {
+            entry.dropWhenHidden = unwanted;
+            (hides ??= []).add(entry);
+          }
+        case _State.showing || _State.hiding:
+          break;
       }
     }
     _upToDate = true;
 
-    if (unloads != null) {
-      for (final entry in unloads) {
+    if (hides != null) {
+      for (final entry in hides) {
         if (!isMounted) return;
-        // Unloading an outer placeholder takes the ones inside it along.
+        // Hiding an outer placeholder takes the ones inside it along.
         if (entry.node.internalRenderScene == null) continue;
-        onUnloading?.call(entry.node);
-        entry.loadedEmpty = false;
-        unloadSubtree(entry.node);
+        unawaited(_hide(entry));
       }
     }
+    if (shows != null && isMounted) {
+      shows.sort(_byPriority);
+      for (final entry in shows) {
+        if (!isMounted) return;
+        if (entry.node.internalRenderScene == null) continue;
+        unawaited(_show(entry));
+      }
+    }
+    if (!isMounted) return;
     _startLoads();
+    standIns?.update(_focus);
   }
+
+  static int _byPriority(_Placeholder a, _Placeholder b) =>
+      a.priority.compareTo(b.priority);
 
   void _startLoads() {
     final free = math.min(_maxConcurrentLoads - _loadingCount, _waiting.length);
     if (free <= 0) return;
-    if (_waiting.length > 1) {
-      _waiting.sort((a, b) => a.distance.compareTo(b.distance));
-    }
+    if (_waiting.length > 1) _waiting.sort(_byPriority);
     final starting = _waiting.sublist(0, free);
     _waiting.removeRange(0, free);
     for (final entry in starting) {
@@ -233,58 +359,109 @@ class SubtreeStreamingComponent extends Component {
   }
 
   Future<void> _load(_Placeholder entry) async {
-    entry.loading = true;
+    final request = entry.request = SubtreeRequest._(entry.node, budget);
+    entry.state = _State.loading;
     _loadingCount++;
-    Object? error;
-    StackTrace? stackTrace;
     try {
-      await _loader(entry.node);
-    } catch (e, s) {
-      error = e;
-      stackTrace = s;
-    }
-    entry.loading = false;
-    _loadingCount--;
-    // The next update decides what else is in range, and unloads this again if
-    // the viewpoint left while it loaded.
-    _upToDate = false;
-    // Collect again, to let go of a placeholder that was kept only because it
-    // was loading.
-    _revision = null;
-    // A view that draws on demand may have gone to sleep meanwhile.
-    final scene = isMounted ? node.internalRenderScene : null;
-    scene?.notifySceneMutated();
-
-    if (error != null) {
-      entry.retryAt = _time + retryDelay;
-      final report = onLoadError;
-      if (report != null) {
-        report(entry.node, error, stackTrace!);
+      final content = await _loader(request);
+      // The next update decides whether to show or drop it.
+      if (isMounted && (content != null || !request.isCancelled)) {
+        entry.content = content ?? SubtreeContent(const []);
+        entry.state = _State.ready;
       } else {
-        debugPrint(
-          'fscene: streaming "${entry.node.name}" failed: $error\n$stackTrace',
-        );
+        entry.state = _State.unloaded;
       }
-      return;
-    }
-    entry.loadedEmpty = entry.node.children.isEmpty;
-    if (scene != null && identical(entry.node.internalRenderScene, scene)) {
-      onLoaded?.call(entry.node);
+    } catch (error, stackTrace) {
+      entry.state = _State.unloaded;
+      _reportError(entry, error, stackTrace);
+    } finally {
+      entry.request = null;
+      _loadingCount--;
+      _changed();
     }
   }
 
-  void _readViewpoints(RenderScene scene) {
-    _eyes.clear();
-    final viewpoints = this.viewpoints;
-    if (viewpoints != null) {
-      _eyes.addAll(viewpoints());
-      return;
+  Future<void> _show(_Placeholder entry) async {
+    final content = entry.content!;
+    entry.content = null;
+    entry.state = _State.showing;
+    _movingCount++;
+    try {
+      // False when the app loaded it in the meantime, which is as good.
+      await attachSubtree(entry.node, content, budget: budget);
+      entry.state = _State.shown;
+      entry.isEmpty = entry.node.children.isEmpty;
+      if (isMounted && entry.node.internalRenderScene != null) {
+        standIns?.setContentShown(entry.node, true);
+        onShown?.call(entry.node);
+      }
+    } catch (error, stackTrace) {
+      if (entry.state == _State.showing) entry.state = _State.unloaded;
+      _reportError(entry, error, stackTrace);
+    } finally {
+      _movingCount--;
+      _changed();
     }
+  }
+
+  Future<void> _hide(_Placeholder entry) async {
+    onHiding?.call(entry.node);
+    if (entry.node.internalRenderScene == null) return;
+    entry.state = _State.hiding;
+    _movingCount++;
+    if (isMounted) standIns?.setContentShown(entry.node, false);
+    try {
+      final content = await detachSubtree(entry.node, budget: budget);
+      if (entry.dropWhenHidden || !isMounted) {
+        entry.state = _State.unloaded;
+      } else {
+        entry.content = content;
+        entry.state = _State.ready;
+      }
+    } catch (error, stackTrace) {
+      entry.state = _State.unloaded;
+      _reportError(entry, error, stackTrace);
+    } finally {
+      _movingCount--;
+      _changed();
+    }
+  }
+
+  // Has the next update look at everything again, and makes sure there is one.
+  void _changed() {
+    _upToDate = false;
+    // Collect again, to let go of a placeholder that was kept only because it
+    // was busy.
+    _revision = null;
+    _wake();
+  }
+
+  // A view that draws on demand may have gone to sleep.
+  void _wake() {
+    if (isMounted) node.internalRenderScene?.notifySceneMutated();
+  }
+
+  void _reportError(_Placeholder entry, Object error, StackTrace stackTrace) {
+    entry.retryAt = _time + retryDelay;
+    final report = onLoadError;
+    if (report != null) {
+      report(entry.node, error, stackTrace);
+    } else {
+      debugPrint(
+        'fscene: streaming "${entry.node.name}" failed: $error\n$stackTrace',
+      );
+    }
+  }
+
+  Iterable<StreamingViewpoint> _readViewpoints(RenderScene scene) {
+    final viewpoints = this.viewpoints;
+    if (viewpoints != null) return viewpoints();
     // The camera on screen, which a SceneView may take from its own builder,
     // over the scene's primary one. Before the first frame there is only the
     // primary.
     final camera = scene.lastViewCamera ?? scene.primaryCamera;
-    if (camera != null) _eyes.add(camera.position);
+    if (camera == null) return const [];
+    return [StreamingViewpoint(camera.position, forward: camera.forward)];
   }
 
   // Takes over the placeholders in [all] whose nearest streaming component is
@@ -296,10 +473,15 @@ class SubtreeStreamingComponent extends Component {
       if (!identical(_streamerOf(placeholder), this)) continue;
       _placeholders[placeholder] =
           previous[placeholder] ??
-          _Placeholder(placeholder, boundsOf?.call(placeholder));
+          (_Placeholder(placeholder, boundsOf?.call(placeholder))
+            ..syncWithNode());
     }
+    standIns?.setPlaceholders(
+      _placeholders.keys,
+      (placeholder) => _placeholders[placeholder]?.state == _State.shown,
+    );
     for (final entry in previous.values) {
-      if (entry.loading) _placeholders[entry.node] = entry;
+      if (entry.isBusy) _placeholders[entry.node] = entry;
     }
   }
 
@@ -312,53 +494,73 @@ class SubtreeStreamingComponent extends Component {
   }
 }
 
+/// In order of how far along the content is.
+enum _State {
+  unloaded,
+  loading,
+
+  /// Loaded, and out of the scene.
+  ready,
+
+  /// Being attached.
+  showing,
+
+  /// In the scene.
+  shown,
+
+  /// Being detached.
+  hiding,
+}
+
 class _Placeholder {
-  _Placeholder(this.node, this.bounds);
+  _Placeholder(this.node, Aabb3? bounds) : extent = SubtreeExtent(bounds);
 
   final Node node;
+  final SubtreeExtent extent;
 
-  /// The content's box in [node]'s space, or null to use its origin.
-  final Aabb3? bounds;
+  _State state = _State.unloaded;
 
-  double distance = 0;
+  /// The running load, while [_State.loading].
+  SubtreeRequest? request;
+
+  /// The content, while [_State.ready].
+  SubtreeContent? content;
+
+  /// Whether the shown content has no nodes, which the node alone cannot tell
+  /// apart from not being loaded.
+  bool isEmpty = false;
+
+  /// Whether to let go of the content once it is hidden.
+  bool dropWhenHidden = true;
+
+  double priority = 0;
   double retryAt = 0;
-  bool loading = false;
 
-  /// Whether the content loaded and turned out to have no nodes, which the
-  /// node alone cannot tell apart from not being loaded.
-  bool loadedEmpty = false;
+  bool get isBusy =>
+      state == _State.loading ||
+      state == _State.showing ||
+      state == _State.hiding;
 
-  bool get isLoaded => loadedEmpty || node.children.isNotEmpty;
-
-  /// The world-space distance to the nearest of [points], zero inside
-  /// [bounds].
-  double distanceTo(List<Vector3> points) {
-    final m = node.globalTransform.storage;
-    var cx = m[12], cy = m[13], cz = m[14];
-    var hx = 0.0, hy = 0.0, hz = 0.0;
-    final box = bounds;
-    if (box != null) {
-      // The world-space box around the transformed local one.
-      final lx = (box.min.x + box.max.x) / 2;
-      final ly = (box.min.y + box.max.y) / 2;
-      final lz = (box.min.z + box.max.z) / 2;
-      final ex = (box.max.x - box.min.x) / 2;
-      final ey = (box.max.y - box.min.y) / 2;
-      final ez = (box.max.z - box.min.z) / 2;
-      cx += m[0] * lx + m[4] * ly + m[8] * lz;
-      cy += m[1] * lx + m[5] * ly + m[9] * lz;
-      cz += m[2] * lx + m[6] * ly + m[10] * lz;
-      hx = m[0].abs() * ex + m[4].abs() * ey + m[8].abs() * ez;
-      hy = m[1].abs() * ex + m[5].abs() * ey + m[9].abs() * ez;
-      hz = m[2].abs() * ex + m[6].abs() * ey + m[10].abs() * ez;
+  /// Follows content the app attached or detached itself. Returns whether that
+  /// changed what is shown.
+  bool syncWithNode() {
+    final hasContent = node.children.isNotEmpty;
+    if (state == _State.shown && !hasContent && !isEmpty) {
+      state = _State.unloaded;
+      return true;
     }
-    var nearest = double.infinity;
-    for (final point in points) {
-      final dx = math.max(0.0, (point.x - cx).abs() - hx);
-      final dy = math.max(0.0, (point.y - cy).abs() - hy);
-      final dz = math.max(0.0, (point.z - cz).abs() - hz);
-      nearest = math.min(nearest, dx * dx + dy * dy + dz * dz);
+    if (hasContent && (state == _State.unloaded || state == _State.ready)) {
+      content = null;
+      isEmpty = false;
+      state = _State.shown;
+      return true;
     }
-    return math.sqrt(nearest);
+    return false;
+  }
+
+  /// Lets go of content that is out of the scene.
+  void drop() {
+    content = null;
+    state = _State.unloaded;
   }
 }

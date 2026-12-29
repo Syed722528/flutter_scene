@@ -46,24 +46,27 @@ class _World {
     return document;
   };
 
-  Future<void> loader(Node placeholder) async {
+  Future<SubtreeContent?> loader(SubtreeRequest request) async {
+    final placeholder = request.placeholder;
     started.add(placeholder.name);
     await (_running[placeholder.name] = Completer<void>()).future;
-    await loadSubtree(placeholder, load: (_) async => content());
+    return prepareSubtree(placeholder, load: (_) async => content());
   }
 
   SubtreeStreamingComponent stream({
     double loadDistance = 10,
+    double? showDistance,
     double? unloadMargin = 5,
     int maxConcurrentLoads = 100,
     Aabb3? Function(Node placeholder)? boundsOf,
   }) => SubtreeStreamingComponent(
     loadDistance: loadDistance,
+    showDistance: showDistance,
     unloadMargin: unloadMargin,
     maxConcurrentLoads: maxConcurrentLoads,
     boundsOf: boundsOf,
     loader: loader,
-    viewpoints: () => [eye],
+    viewpoints: () => [StreamingViewpoint(eye)],
   );
 
   Future<void> mount() async {
@@ -71,11 +74,14 @@ class _World {
     await pumpEventQueue();
   }
 
-  void frame([double seconds = 0.1]) => root.scenePrePass(seconds);
+  Future<void> frame([double seconds = 0.1]) async {
+    root.scenePrePass(seconds);
+    await pumpEventQueue();
+  }
 
-  void moveTo(double x) {
+  Future<void> moveTo(double x) {
     eye = Vector3(x, 0, 0);
-    frame();
+    return frame();
   }
 
   Future<void> finish(String name) async {
@@ -91,7 +97,7 @@ class _World {
   /// Runs frames until everything in range has loaded.
   Future<void> settle(SubtreeStreamingComponent streaming) async {
     for (var i = 0; i < 100; i++) {
-      frame();
+      await frame();
       if (streaming.isSettled) return;
       for (final name in _running.keys.toList()) {
         await finish(name);
@@ -132,20 +138,74 @@ void main() {
 
     // Back and forth across the load distance starts no second load.
     for (final x in [12.0, 9.0, 14.0, 8.0]) {
-      world.moveTo(x);
+      await world.moveTo(x);
       expect(isSubtreeLoaded(world.cell(0)), isTrue, reason: 'at $x');
     }
     expect(world.started, ['0.0']);
 
-    world.moveTo(16);
+    await world.moveTo(16);
     expect(isSubtreeLoaded(world.cell(0)), isFalse);
 
     // The band works the other way round too: outside the load distance,
     // unloaded content stays unloaded.
-    world.moveTo(12);
+    await world.moveTo(12);
     expect(world.started, ['0.0']);
-    world.moveTo(9);
+    await world.moveTo(9);
     expect(world.started, ['0.0', '0.0']);
+  });
+
+  test('content loaded ahead stays out of the scene until near', () async {
+    final world = _World([0]);
+    final streaming = world.stream(loadDistance: 20, showDistance: 10);
+    world.root.addComponent(streaming);
+    await world.mount();
+    await world.moveTo(18);
+    await world.settle(streaming);
+    expect(world.started, ['0.0']);
+    expect(streaming.loadedCount, 1);
+    expect(isSubtreeLoaded(world.cell(0)), isFalse);
+
+    await world.moveTo(9);
+    expect(isSubtreeLoaded(world.cell(0)), isTrue);
+    final content = world.cell(0).children.single;
+
+    // Hidden past 15 and unloaded past 25, and shown again without a load.
+    await world.moveTo(14);
+    expect(isSubtreeLoaded(world.cell(0)), isTrue);
+    await world.moveTo(16);
+    expect(isSubtreeLoaded(world.cell(0)), isFalse);
+    expect(streaming.loadedCount, 1);
+    await world.moveTo(9);
+    expect(world.cell(0).children.single, same(content));
+    expect(world.started, ['0.0']);
+    await world.moveTo(16);
+    await world.moveTo(26);
+    expect(streaming.loadedCount, 0);
+  });
+
+  test('cancels a load once it is not wanted', () async {
+    final world = _World([0]);
+    late SubtreeRequest request;
+    final gate = Completer<SubtreeContent?>();
+    final streaming = SubtreeStreamingComponent(
+      loadDistance: 10,
+      loader: (r) {
+        request = r;
+        return gate.future;
+      },
+      viewpoints: () => [StreamingViewpoint(world.eye)],
+    );
+    world.root.addComponent(streaming);
+    await world.mount();
+    await world.frame();
+    expect(request.isCancelled, isFalse);
+    await world.moveTo(50);
+    expect(request.isCancelled, isTrue);
+    gate.complete(null);
+    await pumpEventQueue();
+    await world.frame();
+    expect(streaming.isSettled, isTrue);
+    expect(streaming.loadedCount, 0);
   });
 
   test('unloadMargin defaults to a fifth of the load distance', () {
@@ -163,18 +223,18 @@ void main() {
     world.root.addComponent(streaming);
     await world.mount();
 
-    world.frame();
+    await world.frame();
     expect(world.started, ['2.0', '4.0']);
     expect(streaming.loadingCount, 2);
 
     // Nothing more starts while both slots are taken.
-    world.frame();
+    await world.frame();
     expect(world.started, hasLength(2));
 
     // The next one is chosen by where the viewpoint is when a slot frees up.
-    world.moveTo(9);
+    await world.moveTo(9);
     await world.finish('4.0');
-    world.frame();
+    await world.frame();
     expect(world.started, ['2.0', '4.0', '8.0']);
   });
 
@@ -183,12 +243,12 @@ void main() {
     final streaming = world.stream();
     world.root.addComponent(streaming);
     await world.mount();
-    world.frame();
+    await world.frame();
 
-    world.moveTo(100);
+    await world.moveTo(100);
     expect(streaming.loadingCount, 1);
     await world.finish('0.0');
-    world.frame();
+    await world.frame();
     expect(isSubtreeLoaded(world.cell(0)), isFalse);
     expect(streaming.isSettled, isTrue);
   });
@@ -201,20 +261,20 @@ void main() {
       ..onLoadError = (placeholder, error, _) => errors.add(error);
     world.root.addComponent(streaming);
     await world.mount();
-    world.frame();
+    await world.frame();
     await world.fail('0.0');
     expect(errors.single, isStateError);
 
-    world.frame(1);
+    await world.frame(1);
     expect(world.started, hasLength(1));
     // A loading screen is not left waiting on it.
     expect(streaming.isSettled, isTrue);
-    world.frame(2.5);
+    await world.frame(2.5);
     expect(world.started, hasLength(2));
 
     await world.fail('0.0');
-    world.moveTo(100);
-    world.moveTo(0);
+    await world.moveTo(100);
+    await world.moveTo(0);
     expect(world.started, hasLength(3));
   });
 
@@ -225,12 +285,12 @@ void main() {
       SubtreeStreamingComponent(
         loadDistance: 10,
         loader: (_) => throw StateError('bad'),
-        viewpoints: () => [Vector3.zero()],
+        viewpoints: () => [StreamingViewpoint(Vector3.zero())],
         onLoadError: (_, error, _) => errors.add(error),
       ),
     );
     await world.mount();
-    world.frame();
+    await world.frame();
     await pumpEventQueue();
     expect(errors.single, isStateError);
   });
@@ -241,8 +301,8 @@ void main() {
     world.root.addComponent(streaming);
     await world.mount();
     await world.settle(streaming);
-    world.frame();
-    world.frame();
+    await world.frame();
+    await world.frame();
     expect(world.started, hasLength(1));
     expect(streaming.loadedCount, 1);
   });
@@ -257,14 +317,14 @@ void main() {
     await world.mount();
 
     // The box spans x 70 to 90.
-    world.moveTo(59);
+    await world.moveTo(59);
     expect(world.started, isEmpty);
-    world.moveTo(61);
+    await world.moveTo(61);
     expect(world.started, hasLength(1));
     await world.finish('100.0');
-    world.moveTo(104);
+    await world.moveTo(104);
     expect(isSubtreeLoaded(world.cell(100)), isTrue);
-    world.moveTo(106);
+    await world.moveTo(106);
     expect(isSubtreeLoaded(world.cell(100)), isFalse);
 
     // Turned half a turn about y and doubled, it spans x 120 to 160.
@@ -273,28 +333,29 @@ void main() {
       Quaternion.axisAngle(Vector3(0, 1, 0), 3.14159265),
       Vector3.all(2),
     );
-    world.moveTo(109);
+    await world.moveTo(109);
     expect(world.started, hasLength(1));
-    world.moveTo(111);
+    await world.moveTo(111);
     expect(world.started, hasLength(2));
   });
 
   test('streams around every viewpoint', () async {
     final world = _World([0, 50, 100]);
     var eyes = [Vector3.zero(), Vector3(100, 0, 0)];
-    final streaming = world.stream()..viewpoints = () => eyes;
+    final streaming = world.stream()
+      ..viewpoints = () => eyes.map(StreamingViewpoint.new);
     world.root.addComponent(streaming);
     await world.mount();
     await world.settle(streaming);
     expect(world.loaded([0, 50, 100]), [0, 100]);
 
     eyes = [Vector3.zero()];
-    world.frame();
+    await world.frame();
     expect(world.loaded([0, 50, 100]), [0]);
 
     // No viewpoint is not the same as being far from everything.
     eyes = [];
-    world.frame();
+    await world.frame();
     expect(world.loaded([0, 50, 100]), [0]);
     expect(streaming.isSettled, isFalse);
   });
@@ -304,17 +365,17 @@ void main() {
     final streaming = world.stream()..viewpoints = null;
     world.root.addComponent(streaming);
     await world.mount();
-    world.frame();
+    await world.frame();
     expect(world.started, isEmpty);
 
     world.scene.cameraOverride = PerspectiveCamera(position: Vector3.zero());
-    world.frame();
+    await world.frame();
     expect(world.started, ['0.0']);
 
     world.scene.recordRenderedViews([
       RenderView(camera: PerspectiveCamera(position: Vector3(100, 0, 0))),
     ]);
-    world.frame();
+    await world.frame();
     expect(world.started, ['0.0', '100.0']);
   });
 
@@ -327,14 +388,14 @@ void main() {
 
     final more = _World([5]).root;
     world.root.add(more);
-    world.frame();
+    await world.frame();
     expect(world.started, ['0.0', '5.0']);
     await world.finish('5.0');
-    world.frame();
+    await world.frame();
     expect(streaming.loadedCount, 2);
 
     more.detach();
-    world.frame();
+    await world.frame();
     expect(streaming.loadedCount, 1);
     expect(world.scene.lazyPlaceholders, hasLength(1));
   });
@@ -358,19 +419,22 @@ void main() {
     final streaming = world.stream();
     world.root.addComponent(streaming);
     await world.mount();
-    world.frame();
+    await world.frame();
     await world.finish('0.0');
     // What just arrived may hold more to load, so this is not settled yet.
     expect(streaming.isSettled, isFalse);
     world.content = () => SceneDocument()..createNode(name: 'leaf', root: true);
-    world.frame();
+    // One frame shows it, the next finds what is inside.
+    await world.frame();
+    await world.frame();
     expect(world.started, ['0.0', 'inner']);
     await world.finish('inner');
+    await world.frame();
     expect(world.root.getChildByName('leaf'), isNotNull);
 
     // Both pass the unload distance in the same frame.
-    world.moveTo(100);
-    world.frame();
+    await world.moveTo(100);
+    await world.frame();
     expect(streaming.loadedCount, 0);
     expect(world.scene.lazyPlaceholders, hasLength(1));
   });
@@ -384,7 +448,7 @@ void main() {
     landmarks.addComponent(inner);
     world.root.add(landmarks);
     await world.mount();
-    world.frame();
+    await world.frame();
     expect(world.started, ['30.0']);
     expect(inner.loadingCount, 1);
     expect(outer.loadingCount, 0);
@@ -392,33 +456,33 @@ void main() {
     // Without it, the outer one takes over.
     await world.finish('30.0');
     landmarks.removeComponent(inner);
-    world.frame();
+    await world.frame();
     expect(isSubtreeLoaded(landmarks.getChildByName('30.0')!), isFalse);
   });
 
-  test('reports loading and unloading', () async {
+  test('reports showing and hiding', () async {
     final world = _World([0]);
     final log = <String>[];
     final streaming = world.stream()
-      ..onLoaded = ((placeholder) =>
-          log.add('loaded ${placeholder.children.length}'))
-      ..onUnloading = ((placeholder) =>
-          log.add('unloading ${placeholder.children.length}'));
+      ..onShown = ((placeholder) =>
+          log.add('shown ${placeholder.children.length}'))
+      ..onHiding = ((placeholder) =>
+          log.add('hiding ${placeholder.children.length}'));
     world.root.addComponent(streaming);
     await world.mount();
     await world.settle(streaming);
-    world.moveTo(100);
-    expect(log, ['loaded 1', 'unloading 1']);
+    await world.moveTo(100);
+    expect(log, ['shown 1', 'hiding 1']);
   });
 
   test('a callback may remove the component', () async {
     final world = _World([0, 1]);
     final streaming = world.stream();
-    streaming.onUnloading = (_) => world.root.removeComponent(streaming);
+    streaming.onHiding = (_) => world.root.removeComponent(streaming);
     world.root.addComponent(streaming);
     await world.mount();
     await world.settle(streaming);
-    world.moveTo(100);
+    await world.moveTo(100);
     expect(streaming.isAttached, isFalse);
     // It stops there: the second placeholder keeps its content.
     expect(world.loaded([0, 1]), [1]);
@@ -429,10 +493,10 @@ void main() {
     final streaming = world.stream()..enabled = false;
     world.root.addComponent(streaming);
     await world.mount();
-    world.frame();
+    await world.frame();
     expect(world.started, isEmpty);
     streaming.enabled = true;
-    world.frame();
+    await world.frame();
     expect(world.started, hasLength(1));
   });
 
@@ -451,6 +515,9 @@ void main() {
     holder.scenePrePass(0.1);
     expect(world.started, hasLength(1));
     await world.finish('0.0');
+    // One frame shows it, the next finds nothing left to do.
+    holder.scenePrePass(0.1);
+    await pumpEventQueue();
     holder.scenePrePass(0.1);
     expect(streaming.isSettled, isTrue);
     expect(world.cell(0).children, hasLength(1));
@@ -464,7 +531,7 @@ void main() {
       final streaming = world.stream();
       world.root.addComponent(streaming);
       await world.mount();
-      world.frame();
+      await world.frame();
       world.scene.onSceneMutated = () => wakes++;
       expect(world.root.hasActiveWork, isFalse);
       await world.finish('0.0');

@@ -119,6 +119,7 @@ export 'src/importer/scene_registry.dart'
         clearSceneTemplateCache,
         loadScene,
         loadSceneSubtree,
+        prepareSceneSubtree,
         releaseScene;
 export 'src/ambient_occlusion.dart'
     show

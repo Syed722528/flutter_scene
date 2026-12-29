@@ -25,13 +25,19 @@ class _ExampleWorldStreamingState extends State<ExampleWorldStreaming> {
   final Map<String, SceneDocument> _prefabs = {
     for (var i = 0; i < 8; i++) 'block$i': _blockPrefab(i),
   };
+  final PrefabTemplates _templates = PrefabTemplates();
   late final SubtreeStreamingComponent _streaming = SubtreeStreamingComponent(
     loadDistance: 90,
     maxConcurrentLoads: 4,
     // An app that loads its world with loadScene leaves the loader out. These
     // prefabs are built in memory.
-    loader: (placeholder) =>
-        loadSubtree(placeholder, load: (source) async => _prefabs[source.key]!),
+    loader: (request) => prepareSubtree(
+      request.placeholder,
+      load: (source) async => _prefabs[source.key]!,
+      templates: _templates,
+      budget: request.budget,
+      isCancelled: () => request.isCancelled,
+    ),
     // A block fills its cell, so measure to its edge instead of its middle.
     boundsOf: (_) => vm.Aabb3.minMax(
       vm.Vector3(-_cellSize / 2, 0, -_cellSize / 2),

@@ -14,6 +14,7 @@ import 'package:scene3d/src/fscene/realize/lazy_subtree.dart';
 import 'package:scene3d/src/fscene/realize/node_identity.dart';
 import 'package:scene3d/src/fscene/realize/resource_realizer.dart';
 import 'package:scene3d/src/fscene/realize/skin_animation.dart';
+import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
 import 'package:scene3d/src/node.dart';
 import 'package:scene3d/src/skin.dart';
 
@@ -100,11 +101,16 @@ Node realizeScene(SceneDocument document, {FsceneComponentRegistry? registry}) {
 /// textures) across multiple realizations of the same document, instancing
 /// a scene cheaply. It must wrap [document] and already be preloaded; the
 /// realizer is constructed and preloaded here only when [resources] is null.
+///
+/// Pass [budget] to spread the work over frames, and [isCancelled] to give up
+/// part way; what is returned then is incomplete and to be dropped.
 Future<Node> realizeSceneAsync(
   SceneDocument document, {
   FsceneComponentRegistry? registry,
   AssetSource? bundle,
   ResourceRealizer? resources,
+  StreamingBudget? budget,
+  bool Function()? isCancelled,
 }) async {
   assert(
     resources == null || identical(resources.document, document),
@@ -113,7 +119,7 @@ Future<Node> realizeSceneAsync(
   var realizer = resources;
   if (realizer == null) {
     realizer = ResourceRealizer(document, bundle: bundle);
-    await realizer.preload();
+    await realizer.preload(budget: budget);
   }
   return _realizeWith(
     document,

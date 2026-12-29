@@ -84,7 +84,17 @@ export 'src/fscene/realize/realize.dart'
 export 'src/fscene/realize/resource_realizer.dart' show ResourceRealizer;
 export 'src/fscene/realize/stage.dart' show realizeStage, serializeStage;
 export 'src/fscene/realize/views.dart' show realizeViews, serializeViews;
+export 'src/fscene/stream/prefab_templates.dart' show PrefabTemplates;
 export 'src/fscene/stream/stream.dart'
-    show loadSubtree, unloadSubtree, isLazySubtree, isSubtreeLoaded;
+    show
+        loadSubtree,
+        prepareSubtree,
+        unloadSubtree,
+        isLazySubtree,
+        isSubtreeLoaded;
+export 'src/fscene/stream/streaming_budget.dart' show StreamingBudget;
+export 'src/fscene/stream/streaming_focus.dart' show StreamingViewpoint;
+export 'src/fscene/stream/subtree_content.dart' show SubtreeContent;
+export 'src/fscene/stream/subtree_stand_ins.dart' show SubtreeStandIns;
 export 'src/fscene/stream/subtree_streaming_component.dart'
-    show SubtreeLoader, SubtreeStreamingComponent;
+    show SubtreeLoader, SubtreeRequest, SubtreeStreamingComponent;
