@@ -134,8 +134,13 @@ class _World {
   void collect(SubtreeStandIns standIns) =>
       standIns.setPlaceholders(placeholders, shown.contains);
 
+  /// Makes all of them at once unless [budget] says otherwise.
   void start(SubtreeStandIns standIns, {StreamingBudget? budget}) {
-    standIns.mount(host, budget: budget ?? StreamingBudget());
+    standIns.mount(
+      host,
+      budget:
+          budget ?? StreamingBudget(timePerFrame: const Duration(minutes: 1)),
+    );
     collect(standIns);
     standIns.update(focus);
   }
@@ -433,6 +438,18 @@ void main() {
         world.scene.items.single.geometry,
         same(better.primitives.single.geometry),
       );
+    });
+
+    test('what follows in the frame does not count as making them', () {
+      var now = 0;
+      final budget = StreamingBudget.withClock(() => now)..beginFrame();
+      final world = _World(200);
+      final mesh = _mesh();
+      world.start(SubtreeStandIns(meshFor: (_) => mesh), budget: budget);
+      // Drawing, in the same event.
+      now += 10000;
+      budget.stopClock();
+      expect(budget.isSpent, isFalse);
     });
 
     test(

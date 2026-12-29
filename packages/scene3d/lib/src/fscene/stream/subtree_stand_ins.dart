@@ -194,7 +194,7 @@ class SubtreeStandIns {
     final budget = _budget;
     var made = 0;
     while (_nextWaiting < _waiting.length) {
-      if (made >= _leastPerFrame && (budget == null || budget.isSpent)) return;
+      if (made >= _leastPerFrame && (budget == null || budget.isSpent)) break;
       final standIn = _waiting[_nextWaiting++];
       // It may have been taken care of out of turn.
       if (standIn.isRemoved || standIn.isResolved) continue;
@@ -202,6 +202,9 @@ class SubtreeStandIns {
       // While the content is shown there is no hurry to know the mesh.
       if (!standIn.contentShown) _apply(standIn);
     }
+    // The rest of the frame is not streaming.
+    budget?.stopClock();
+    if (_nextWaiting < _waiting.length) return;
     _waiting.clear();
     _nextWaiting = 0;
   }

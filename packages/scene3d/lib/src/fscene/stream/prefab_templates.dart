@@ -276,6 +276,20 @@ class _SharedBudget extends StreamingBudget {
       !_isUnlimited && _budgets.every((budget) => budget.isSpent);
 
   @override
+  void startClock() {
+    for (final budget in _budgets) {
+      budget.startClock();
+    }
+  }
+
+  @override
+  void stopClock() {
+    for (final budget in _budgets) {
+      budget.stopClock();
+    }
+  }
+
+  @override
   Future<void> nextFrame() {
     if (_isUnlimited) return Future.value();
     // Synchronous, so that the work runs in the turn its budget gives it.

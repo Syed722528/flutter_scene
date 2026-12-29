@@ -139,6 +139,7 @@ class StandInMesh {
         doubleSided: doubleSided,
         targetTriangles: targetTriangles,
       ),
+      budget: budget,
     );
     if (data == null) return null;
     return StandInMesh._(
