@@ -66,7 +66,28 @@ class ResourceRealizer {
     this.environmentLoader,
     this.textureLoader,
     this.fmatMaterialLoader,
-  }) : bundle = bundle ?? defaultAssetSource;
+  }) : bundle = bundle ?? defaultAssetSource,
+       _geometries = {},
+       _materials = {},
+       _textures = {},
+       _environments = {};
+
+  /// Creates a realizer over [document] that shares everything [other] has
+  /// realized or will realize, in both directions.
+  ///
+  /// [document] must hold the same resources as [other]'s document, under the
+  /// same ids, as two compositions of one prefab with different instance
+  /// overrides do. Each resource is realized once, by whichever of the two
+  /// needs it first, and carries that one's document as its origin.
+  ResourceRealizer.sharing(ResourceRealizer other, this.document)
+    : bundle = other.bundle,
+      environmentLoader = other.environmentLoader,
+      textureLoader = other.textureLoader,
+      fmatMaterialLoader = other.fmatMaterialLoader,
+      _geometries = other._geometries,
+      _materials = other._materials,
+      _textures = other._textures,
+      _environments = other._environments;
 
   /// The document whose resources are realized.
   final SceneDocument document;
@@ -85,10 +106,10 @@ class ResourceRealizer {
   /// Loads a compiled `.fmat` from outside the asset bundle.
   final FmatMaterialLoader? fmatMaterialLoader;
 
-  final Map<LocalId, Geometry> _geometries = {};
-  final Map<LocalId, Material> _materials = {};
-  final Map<LocalId, gpu.Texture> _textures = {};
-  final Map<LocalId, EnvironmentSettings> _environments = {};
+  final Map<LocalId, Geometry> _geometries;
+  final Map<LocalId, Material> _materials;
+  final Map<LocalId, gpu.Texture> _textures;
+  final Map<LocalId, EnvironmentSettings> _environments;
 
   /// Carries realized resources over from [previous] (the realizer the live
   /// scene was built with) for every resource whose spec and payload bytes
