@@ -18,6 +18,7 @@ import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
 import 'package:scene3d/src/geometry/interleaved_layout.dart';
 import 'package:scene3d/src/importer/constants.dart';
 import 'package:scene3d/src/node.dart';
+import 'package:scene3d/src/texture/web_time_slicer.dart' show bytesToSend;
 import 'package:scene_core/src/gpu/api/_gpu.dart' as gpu;
 import 'package:vector_math/vector_math.dart' show Vector3;
 
@@ -136,10 +137,10 @@ void main() {
 
     test('time ends with the work, not with the event it ran in', () async {
       budget.beginFrame();
-      await runSteps(
-        Iterable.generate(2, (_) => clock.spend(1)),
-        budget: budget,
+      unawaited(
+        runSteps(Iterable.generate(2, (_) => clock.spend(1)), budget: budget),
       );
+      // Such as drawing the frame.
       clock.spend(100);
       expect(budget.isSpent, isFalse);
       await null;
@@ -495,6 +496,14 @@ void main() {
       expect(backend.longestCopy, lessThanOrEqualTo(1 << 20));
       expect(backend.submitted, 3);
       expect(frames, greaterThan(4));
+    });
+
+    test('bytes for an isolate leave the file they are part of behind', () {
+      final file = Uint8List.fromList([1, 2, 3, 4]);
+      final sent = bytesToSend(Uint8List.sublistView(file, 1, 3));
+      expect(sent, [2, 3]);
+      expect(sent.buffer.lengthInBytes, 2);
+      expect(bytesToSend(file), same(file));
     });
 
     test('two preloads load a texture once', () async {

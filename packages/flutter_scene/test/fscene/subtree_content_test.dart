@@ -175,9 +175,7 @@ void main() {
                 seen.add(node.parent!.getChildByName('last')?.name),
           ),
         );
-      await attach([
-        Node()..addAll([first, last]),
-      ]);
+      await attach([first, last]);
       expect(seen, ['last']);
     });
 
@@ -285,23 +283,28 @@ void main() {
     });
 
     test('placeholders inside register once it shows', () async {
-      final inner = tagLazyInstance(
-        Node(name: 'inner'),
+      Node lazy(String name) => tagLazyInstance(
+        Node(name: name),
         PrefabInstanceSpec(source: const AssetRef('p'), load: LoadPolicy.lazy),
       );
+      final first = lazy('first');
+      final last = lazy('last');
       budget.beginFrame();
       var isDone = false;
       unawaited(
         attachSubtree(
           placeholder,
-          SubtreeContent([inner, ...tree()]),
+          SubtreeContent([first, ...tree(), last]),
           budget: budget,
         ).then((_) => isDone = true),
       );
-      expect(inner.internalRenderScene, same(scene));
-      expect(scene.lazyPlaceholders, isEmpty);
+      while (last.internalRenderScene == null) {
+        await pumpEventQueue();
+        expect(scene.lazyPlaceholders, isEmpty);
+        frame();
+      }
       await settle(() => isDone);
-      expect(scene.lazyPlaceholders, [inner]);
+      expect(scene.lazyPlaceholders, [first, last]);
 
       unawaited(detachSubtree(placeholder, budget: budget));
       expect(scene.lazyPlaceholders, isEmpty);
