@@ -12,6 +12,7 @@ const double _cellSize = 20;
 
 /// Demonstrates [SubtreeStreamingComponent]: a city of 1600 blocks, each a
 /// `LoadPolicy.lazy` prefab, of which only those near the camera are loaded.
+/// Low-detail stand-ins built from the prefabs take the place of the others.
 /// The camera flies a loop over it while blocks load ahead and unload behind.
 class ExampleWorldStreaming extends StatefulWidget {
   const ExampleWorldStreaming({super.key});
@@ -26,8 +27,14 @@ class _ExampleWorldStreamingState extends State<ExampleWorldStreaming> {
     for (var i = 0; i < 8; i++) 'block$i': _blockPrefab(i),
   };
   final PrefabTemplates _templates = PrefabTemplates();
+  final Map<String, Mesh> _standInMeshes = {};
+  late final SubtreeStandIns _standIns = SubtreeStandIns(
+    meshFor: (placeholder) =>
+        _standInMeshes[lazyInstanceOf(placeholder)!.source.key],
+  );
   late final SubtreeStreamingComponent _streaming = SubtreeStreamingComponent(
     loadDistance: 90,
+    standIns: _standIns,
     maxConcurrentLoads: 4,
     // An app that loads its world with loadScene leaves the loader out. These
     // prefabs are built in memory.
@@ -52,6 +59,17 @@ class _ExampleWorldStreamingState extends State<ExampleWorldStreaming> {
     final world = realizeScene(_worldScene());
     world.addComponent(_streaming);
     scene.add(world);
+    _buildStandIns();
+  }
+
+  // An app would do this once, ahead of time, and ship StandInMesh.toFsceneb
+  // with its assets.
+  Future<void> _buildStandIns() async {
+    for (final MapEntry(:key, :value) in _prefabs.entries) {
+      final standIn = await StandInMesh.build(realizeScene(value).children);
+      _standInMeshes[key] = standIn!.toMesh();
+    }
+    _standIns.refresh();
   }
 
   @override
@@ -84,7 +102,7 @@ class _ExampleWorldStreamingState extends State<ExampleWorldStreaming> {
             onTick: (elapsed, deltaSeconds) {
               exampleSettings.applyTo(scene);
               _status.value =
-                  '${_streaming.loadedCount} of '
+                  '${_streaming.shownCount} of '
                   '${_cellsPerSide * _cellsPerSide} blocks loaded, '
                   '${_streaming.loadingCount} loading';
             },

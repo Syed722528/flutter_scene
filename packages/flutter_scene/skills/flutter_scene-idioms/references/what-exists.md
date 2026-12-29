@@ -605,11 +605,17 @@ Two model-loading paths, do not conflate:
   the package root (e.g. `'assets/level.glb'`), NOT a generated name. Companions:
   `loadSceneSubtree`, `releaseScene`, `clearSceneTemplateCache`.
 - Large worlds: place prefabs with `LoadPolicy.lazy` and add
-  `SubtreeStreamingComponent({required loadDistance, unloadMargin, maxConcurrentLoads = 2, loader,
-  viewpoints, boundsOf, onLoaded, onUnloading, onLoadError})` (from `fscene.dart`) to a node above
-  them. It loads each near the camera and unloads it behind. Distance is to the placeholder's origin
-  unless `boundsOf` gives its local box. A world built in memory passes a `loader` that calls
-  `loadSubtree`.
+  `SubtreeStreamingComponent({required loadDistance, showDistance, unloadMargin,
+  maxConcurrentLoads = 2, lookAhead = 2, budget, loader, standIns, viewpoints, boundsOf, onShown,
+  onHiding, onLoadError})` (from `fscene.dart`) to a node above them. It loads each near the camera
+  and unloads it behind. Distance is to the placeholder's origin unless `boundsOf` gives its local
+  box. A world built in memory passes a `loader` that calls `prepareSubtree` with the request's
+  `placeholder` and `budget`, and one `PrefabTemplates` for all calls, or nothing is shared.
+- Far areas of a streamed world: `standIns: SubtreeStandIns({required meshFor, maxDistance,
+  castShadows = false})`. `meshFor(placeholder)` returns the SAME `Mesh` for every copy of a prefab
+  (key it on `lazyInstanceOf(placeholder)!.source`), or null. Make one with
+  `(await StandInMesh.build(content.children))!.toMesh()`, or ship `toFsceneb()` as an asset. Call
+  `standIns.refresh()` when a mesh becomes available later.
 - Runtime glTF (no hook, parses every load): `Node.fromGlbAsset(assetPath)`,
   `Node.fromGlbBytes(bytes)`, `Node.fromGltfBytes(gltfJson, {required resolveUri})`. Each synthesizes
   a root node. A GLB whose images sit beside it by relative URI needs `resolveUri` too, or they bind a

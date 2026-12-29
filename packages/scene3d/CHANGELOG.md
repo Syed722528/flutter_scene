@@ -22,7 +22,11 @@
 * Shadows draw on devices whose texture size limit is below 8192, such as a Raspberry Pi 5, where a large shadow atlas failed to allocate.
 * `scaledResolutionDimension`, `createTransientTarget`, and `getHistoryTarget` accept an optional `minSize` (default `1`) so tiny glow chains can keep at least 2 px levels.
 * `RenderView.reversedDepth` and `RenderView.fitNearPlane` override the scene depth settings for one view, so a custom offscreen view can use the standard depth range and its camera's own near plane while the main view stays fitted and reversed.
-* `SubtreeStreamingComponent` streams a large world: it loads the `LoadPolicy.lazy` prefabs under its node as the camera nears them and unloads them behind it.
+* `SubtreeStreamingComponent` streams a large world: it loads the `LoadPolicy.lazy` prefabs under its node as the camera nears them, or will at its present speed (`lookAhead`), and unloads them behind it. First come those near, ahead, in view, and large. `showDistance` keeps content loaded but out of the scene until it is needed.
+* Streaming spreads building, uploading, attaching, and detaching content over frames, within a `StreamingBudget` of 4 ms each by default.
+* Placeholders that stream the same prefab share its document and GPU resources, even with different overrides. `PrefabTemplates` does the same for `prepareSubtree` and `loadSubtree` with a loader of your own.
+* `SubtreeStandIns` draws low-detail stand-ins for prefabs that are not loaded, built from their content with `StandInMesh`.
+* `prepareSubtree` and `prepareSceneSubtree` build a placeholder's content without attaching it.
 * Fix overlapping `loadSubtree` calls on one placeholder adding its content twice.
 
 ## 0.25.0
