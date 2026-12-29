@@ -509,12 +509,18 @@ void main() {
     test('two preloads load each texture once', () async {
       final (doc, _) = document(sizes: List.filled(9, 64));
       final resources = ResourceRealizer(doc);
-      // The first loads all at once, and is done with some before the second,
-      // which loads a few at a time, gets to them.
-      await Future.wait([
-        resources.preload(),
-        ResourceRealizer.sharing(resources, doc).preload(budget: budget),
-      ]);
+      // The first starts on a few textures, and has no time to load them.
+      budget.beginFrame();
+      expect(budget.isSpent, isFalse);
+      clock.spend(5);
+      final first = resources.preload(budget: budget);
+      final second = ResourceRealizer.sharing(resources, doc).preload();
+      // The second has loaded all others by the time the first gets to them.
+      while (backend.submitted < 5) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      budget.release();
+      await Future.wait([first, second]);
       expect(backend.submitted, 9);
     });
   });
