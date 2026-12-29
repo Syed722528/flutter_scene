@@ -84,7 +84,9 @@ export 'src/fscene/realize/realize.dart'
 export 'src/fscene/realize/resource_realizer.dart' show ResourceRealizer;
 export 'src/fscene/realize/stage.dart' show realizeStage, serializeStage;
 export 'src/fscene/realize/views.dart' show realizeViews, serializeViews;
+export 'src/fscene/realize/lazy_subtree.dart' show lazyInstanceOf;
 export 'src/fscene/stream/prefab_templates.dart' show PrefabTemplates;
+export 'src/fscene/stream/stand_in_mesh.dart' show StandInMesh;
 export 'src/fscene/stream/stream.dart'
     show
         loadSubtree,

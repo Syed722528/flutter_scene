@@ -247,7 +247,7 @@ class SubtreeStreamingComponent extends Component {
   void onMount() {
     budget.onFrameNeeded = _wake;
     node.internalRenderScene?.markLazyPlaceholdersChanged();
-    standIns?.mount(node);
+    standIns?.mount(node, budget: budget);
   }
 
   @override
