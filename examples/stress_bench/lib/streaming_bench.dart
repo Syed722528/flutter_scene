@@ -48,6 +48,9 @@ const int kLoadDistance = int.fromEnvironment(
   defaultValue: 160,
 );
 
+/// Whether far cells are drawn as low-detail stand-ins.
+const bool kStandIns = bool.fromEnvironment('bench.standins');
+
 const double kCellSize = 40;
 
 void main() {
@@ -114,8 +117,10 @@ class _StreamingBenchState extends State<StreamingBench> {
       castsShadow: true,
     );
     final world = await loadScene('assets/world', bundle: source);
+    final standIns = kStandIns ? await _buildStandIns(source) : null;
     _streaming = SubtreeStreamingComponent(
       loadDistance: kLoadDistance.toDouble(),
+      standIns: standIns,
       loader: (request) => prepareSceneSubtree(
         request.placeholder,
         bundle: source,
@@ -140,6 +145,24 @@ class _StreamingBenchState extends State<StreamingBench> {
     if (!mounted) return;
     setState(() => _scene = scene);
     SchedulerBinding.instance.addTimingsCallback(_onTimings);
+  }
+
+  Future<SubtreeStandIns> _buildStandIns(AssetSource source) async {
+    final meshes = <String, Mesh>{};
+    for (var i = 0; i < kPrefabs; i++) {
+      final prefab = 'assets/cell$i';
+      final content = await loadScene(prefab, bundle: source);
+      final standIn = await StandInMesh.build(
+        content.children,
+        targetTriangles: 400,
+      );
+      meshes[_key('cell$i')] = standIn!.toMesh();
+      await releaseScene(prefab, bundle: source);
+    }
+    return SubtreeStandIns(
+      // The registry has resolved the source to its asset key.
+      meshFor: (placeholder) => meshes[lazyInstanceOf(placeholder)!.source.key],
+    );
   }
 
   void _onTick(Duration elapsed, double deltaSeconds) {
@@ -212,6 +235,7 @@ class _StreamingBenchState extends State<StreamingBench> {
       'world': '${kSide}x$kSide',
       'prefabs': kPrefabs,
       'speed': kSpeed,
+      'standIns': kStandIns,
       'frames': _build.length,
       'build': _stats(_build),
       'raster': _stats(_raster),

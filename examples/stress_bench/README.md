@@ -73,4 +73,4 @@ python3 -m http.server -d build/web 8000
 flutter run -d macos --profile --enable-flutter-gpu -t lib/streaming_bench.dart
 ```
 
-Set `bench.side`, `bench.prefabs`, `bench.speed`, `bench.distance`, and `bench.frames` with `--dart-define`. Keep the window in front: a covered window gets no frames.
+Set `bench.side`, `bench.prefabs`, `bench.speed`, `bench.distance`, and `bench.frames` with `--dart-define`, and `bench.standins=true` to draw far cells as low-detail stand-ins. Keep the window in front: a covered window gets no frames.
