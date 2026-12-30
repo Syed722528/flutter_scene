@@ -121,6 +121,7 @@ final class WebGpuDevice {
 
   /// Optional features the backend asks for whenever the adapter has them.
   static const List<String> wantedFeatures = [
+    'texture-formats-tier1',
     'float32-filterable',
     'float32-blendable',
     'depth32float-stencil8',
@@ -144,6 +145,7 @@ final class WebGpuDevice {
     'maxInterStageShaderVariables',
     // Data textures size themselves to the device rather than the defaults.
     'maxTextureDimension2D',
+    'maxTextureDimension3D',
     'maxTextureArrayLayers',
     // Large compute scene buffers (e.g. BVH storage) can exceed the 128 MB default.
     'maxStorageBufferBindingSize',

@@ -74,13 +74,21 @@ final class WebGlContext extends GpuContext {
     // row alignment of 4 would skew any r8 or rg8 texture whose rows are not
     // a multiple of four bytes.
     _gl.pixelStorei(web.WebGL2RenderingContext.UNPACK_ALIGNMENT, 1);
+    // Limits are read again from each context, since a replacement can sit on
+    // other hardware. They are kept through a loss, where the old limit is the
+    // best guess and a query yields nothing.
+    _knownMaxTextureSize = null;
+    _knownSetupTextureUnit = null;
+    _arrayLayers = null;
+    _volumeSize = null;
     // Cache extensions we rely on for later phases.
     _gl.getExtension('EXT_color_buffer_float');
     float32Filterable = _gl.getExtension('OES_texture_float_linear') != null;
     // Anisotropic filtering. MAX_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FF.
-    if (_gl.getExtension('EXT_texture_filter_anisotropic') != null) {
-      _maxSupportedAnisotropy = _integerParameter(0x84FF) ?? 1;
-    }
+    _maxSupportedAnisotropy =
+        _gl.getExtension('EXT_texture_filter_anisotropic') != null
+        ? _integerParameter(0x84FF) ?? 1
+        : 1;
     // Clip-space depth in [0, 1], as Metal and Vulkan rasterize it. The
     // bundles' GLES shaders end by remapping z to [-1, 1] for core GL, which
     // the loader strips while this is on (see stripClipSpaceDepthRemap); with
@@ -93,6 +101,8 @@ final class WebGlContext extends GpuContext {
       // LOWER_LEFT_EXT keeps the default origin, ZERO_TO_ONE_EXT the range.
       clipControl.clipControlEXT(0x8CA1, 0x935F);
       _clipDepthZeroToOne = true;
+    } else {
+      _clipDepthZeroToOne = false;
     }
   }
 
@@ -162,7 +172,6 @@ final class WebGlContext extends GpuContext {
     final loss = _lossCount;
     bool isCurrent() => loss == _lossCount;
 
-    _clipDepthZeroToOne = false;
     _configure();
     _abandonCompletions();
     _framebufferCache.clear();
@@ -170,6 +179,9 @@ final class WebGlContext extends GpuContext {
     // A compressed texture needs its extension enabled before it allocates.
     final families = _compressionSupport.keys.toList();
     _compressionSupport.clear();
+    if (_norm16 != null) {
+      _norm16 = _gl.getExtension('EXT_texture_norm16') != null;
+    }
     families.forEach(supportsTextureCompression);
     _mipGenerator._revive();
     final textures = _liveTextures.all;
@@ -394,9 +406,19 @@ final class WebGlContext extends GpuContext {
     });
   }
 
+  bool? _norm16;
+
+  @override
+  bool supports16BitTextureLinearFiltering(PixelFormat format) =>
+      format.is16BitDataFormat && supportsTextureFormat(format);
+
   /// Narrows a family to the compressed formats this backend uploads.
   @override
   bool supportsTextureFormat(PixelFormat format) {
+    if (format.isNormalized16Bit) {
+      return _norm16 ??= _gl.getExtension('EXT_texture_norm16') != null;
+    }
+    if (format.is16BitDataFormat) return true;
     if (format.isCompressed && !_isCompressedFormat(format)) return false;
     return super.supportsTextureFormat(format);
   }
@@ -407,12 +429,17 @@ final class WebGlContext extends GpuContext {
   /// draw (a lazily built placeholder, say) would otherwise replace the
   /// texture the pass bound on the active unit, a hazard Impeller's
   /// per-draw binding model does not have.
-  late final int _setupTextureUnit =
-      (_integerParameter(
-            web.WebGL2RenderingContext.MAX_COMBINED_TEXTURE_IMAGE_UNITS,
-          ) ??
-          32) -
-      1;
+  int get _setupTextureUnit {
+    final cached = _knownSetupTextureUnit;
+    if (cached != null) return cached;
+    final units = _integerParameter(
+      web.WebGL2RenderingContext.MAX_COMBINED_TEXTURE_IMAGE_UNITS,
+    );
+    if (units == null || units <= 0) return 31;
+    return _knownSetupTextureUnit = units - 1;
+  }
+
+  int? _knownSetupTextureUnit;
 
   /// The largest texture side the context allocates, or null when the query
   /// yields no number, as while the context is lost. Asked again then.
@@ -424,6 +451,23 @@ final class WebGlContext extends GpuContext {
   /// WebGL2 promises 2048 where the query yields nothing.
   @override
   int get maxTextureSize => _maxTextureSize ?? 2048;
+
+  /// Null where a lost context cannot answer and was never asked, so a texture
+  /// made then is not held to the fallback.
+  @override
+  int? get enforcedMaxTextureSize => _maxTextureSize;
+
+  @override
+  int? get maxTextureArrayLayers => _arrayLayers ??= _integerParameter(
+    web.WebGL2RenderingContext.MAX_ARRAY_TEXTURE_LAYERS,
+  );
+  int? _arrayLayers;
+
+  @override
+  int? get maxTexture3DSize => _volumeSize ??= _integerParameter(
+    web.WebGL2RenderingContext.MAX_3D_TEXTURE_SIZE,
+  );
+  int? _volumeSize;
 
   /// An integer `getParameter` result, or null when it is not a number. Read
   /// as a JS value: under dart2wasm the result is not a Dart `num`, so an
@@ -509,11 +553,20 @@ final class WebGlContext extends GpuContext {
     int mipLevelCount = 1,
     int layerCount = 1,
   }) {
+    validate16BitTexture(
+      format,
+      storageMode,
+      sampleCount: sampleCount,
+      enableRenderTargetUsage: enableRenderTargetUsage,
+      enableShaderReadUsage: enableShaderReadUsage,
+      enableShaderWriteUsage: enableShaderWriteUsage,
+    );
     final resolvedType =
         textureType ??
         (sampleCount == 1
             ? TextureType.texture2D
             : TextureType.texture2DMultisample);
+    validateTextureSize(width, height, resolvedType, layerCount);
     return WebGlTexture._initialize(
       this,
       storageMode,

@@ -31,6 +31,8 @@ export 'src/gpu/gpu.dart'
         supportsStorageTextures,
         supportsRenderStorageBuffers,
         supportsTexture3D,
+        textureLimits,
+        GpuTextureLimits,
         supportsIndirectDraw,
         supportsIndirectDispatch,
         supportsBufferReadback,

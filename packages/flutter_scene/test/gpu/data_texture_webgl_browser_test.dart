@@ -18,6 +18,8 @@ import 'package:scene_core/src/gpu/api/_gpu.dart' as gpu;
 import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as fb;
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/optional_formats.dart';
+
 const _layers = 3;
 
 // One fragment shader per layer, so no uniform block is needed. Leaves out
@@ -140,6 +142,40 @@ void main() {
     image.dispose();
     return bytes.buffer.asUint8List(0, 4);
   }
+
+  optionalFormatTests((array) => sample(array.gpuTexture, 0));
+
+  test('uploads 16-bit and float texels from a misaligned view', () async {
+    // One byte into its buffer, as texels sliced out of a file often are.
+    Uint8List misaligned(TypedData texels) {
+      final bytes = Uint8List(1 + texels.lengthInBytes);
+      bytes.setRange(1, bytes.length, Uint8List.sublistView(texels));
+      return Uint8List.sublistView(bytes, 1);
+    }
+
+    // 0x3800 is 0.5 as binary16.
+    final halfRed = Uint16List(64);
+    for (var i = 0; i < halfRed.length; i += 4) {
+      halfRed[i] = 0x3800;
+    }
+    for (final (format, texels) in <(DataTextureFormat, TypedData)>[
+      (DataTextureFormat.r32Float, Float32List(16)..fillRange(0, 16, 0.5)),
+      (DataTextureFormat.rgba16Float, halfRed),
+      (DataTextureFormat.r16Float, Uint16List(16)..fillRange(0, 16, 0x3800)),
+    ]) {
+      final array = Texture2DArray.fromLayers(
+        [misaligned(texels)],
+        width: 4,
+        height: 4,
+        format: format,
+      );
+      expect(
+        (await sample(array.gpuTexture, 0))[0],
+        inInclusiveRange(127, 128),
+        reason: format.name,
+      );
+    }
+  });
 
   test('samples each r8 layer', () async {
     final layers = Texture2DArray.fromLayers(

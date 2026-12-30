@@ -496,15 +496,23 @@ int get deferredPipelineCount => _deferredKeys.length;
 bool _holdingUnready = false;
 final Set<gpu.RenderPipeline> _heldPipelines = {};
 
+// TODO(warm-up-passes): The resolve, skybox, velocity, FXAA, SMAA, post
+// effect, custom and irradiance passes, among others, bind resolvePipeline
+// directly, so a warm-up still waits on their compiles, and WebGPU builds the
+// pipelines of the passes held here inside their draws. Hold at the draw
+// instead, with gpu.deferUnbuiltPipelines set for the whole held encode and
+// drawCompat and drawIndexedCompat catching gpu.PipelinePending, which covers
+// every pass on both web backends.
 /// Runs [body] with draws skipped whose pipeline the backend is still
 /// compiling (see `gpu.isPipelineReady`), counting them in
 /// [deferredPipelineBuilds]. Returns the pipelines held, for
 /// [awaitPipelinesReady].
 ///
-/// Only guarded draws ([cachedRenderPipeline], [tryResolvePipeline]) are
-/// held; a pass that binds [resolvePipeline] directly still waits. A backend
-/// that builds a pipeline at its first draw holds the ones drawn through
-/// [drawOrRejectPipeline], which it puts off while the build runs.
+/// Only guarded draws ([cachedRenderPipeline], [tryResolvePipeline], and
+/// passes opting in via [resolvePipelineOrDefer]) are held; a pass that binds
+/// [resolvePipeline] directly still waits. A backend that builds a pipeline at
+/// its first draw holds the ones drawn through [drawOrRejectPipeline], which it
+/// puts off while the build runs.
 @internal
 Set<gpu.RenderPipeline> withUnreadyPipelinesHeld(void Function() body) {
   _holdingUnready = true;
@@ -603,25 +611,28 @@ gpu.RenderPipeline resolvePipeline(
 }
 
 /// [resolvePipeline], or null when a sliced warm-up has spent its build
-/// budget and the pipeline is not built yet (the caller skips the draw).
+/// budget or [withUnreadyPipelinesHeld] holds a pipeline whose compile is still
+/// running (the caller skips the pass).
 @internal
 gpu.RenderPipeline? resolvePipelineOrDefer(
   gpu.Shader vertexShader,
   gpu.Shader fragmentShader, {
   VertexLayoutDescriptor? vertexLayout,
 }) {
-  if (_deferBuild((
-    vertexShader,
-    fragmentShader,
-    vertexLayoutId(vertexLayout),
-  ))) {
+  final layoutId = vertexLayoutId(vertexLayout);
+  final cached = _cachedPipeline(vertexShader, fragmentShader, layoutId);
+  if (cached != null) {
+    return _holdingUnready ? _holdIfUnready(cached) : cached;
+  }
+  if (_deferBuild((vertexShader, fragmentShader, layoutId))) {
     return null;
   }
-  return resolvePipeline(
+  final pipeline = resolvePipeline(
     vertexShader,
     fragmentShader,
     vertexLayout: vertexLayout,
   );
+  return _holdingUnready ? _holdIfUnready(pipeline) : pipeline;
 }
 
 /// Drops cached pipelines that use any of [shaders] (as vertex or fragment) so
@@ -1572,6 +1583,7 @@ base class SceneEncoder {
     gpu.Shader? materialVertex,
     double fade, {
     bool fallback = false,
+    bool windingFlipped = false,
   }) {
     final lightOffset = material.lightListOffset;
     final lightCount = material.lightListCount;
@@ -1589,21 +1601,28 @@ base class SceneEncoder {
         _boundMaterialLightCount == lightCount &&
         _boundMaterialLightChannelMask == lightChannelMask &&
         _boundMaterialReceivesShadows == receivesShadows &&
-        _boundMaterialModelScaleX == modelScaleX &&
-        _boundMaterialModelScaleY == modelScaleY &&
-        _boundMaterialModelScaleZ == modelScaleZ) {
+        (!material.usesModelScale ||
+            _boundMaterialModelScaleX == modelScaleX &&
+                _boundMaterialModelScaleY == modelScaleY &&
+                _boundMaterialModelScaleZ == modelScaleZ)) {
       return;
     }
+    final winding = windingFlipped
+        ? gpu.WindingOrder.clockwise
+        : gpu.WindingOrder.counterClockwise;
     if (_coveragePass || fallback) {
       // The coverage pre-draw and the fallback debug shader have none of the
       // material's fragment slots; only the pass state and the vertex stage
       // are the material's.
       _renderPass.setCullMode(material.renderCullMode);
-      _renderPass.setWindingOrder(gpu.WindingOrder.counterClockwise);
+      _renderPass.setWindingOrder(winding);
       if (_coveragePass) _bindCoverage(material, fade);
     } else {
       material.lodFade = fade;
+      material.drawWindingOrder = winding;
       material.bind(_renderPass, _transientsBuffer, _lighting);
+      // A bind outside the encoder gets the default again.
+      material.drawWindingOrder = gpu.WindingOrder.counterClockwise;
       material.bindPassDepth(
         _renderPass,
         material.fragmentShaderForLighting(_lighting),
@@ -1918,7 +1937,13 @@ base class SceneEncoder {
         attributeFloats: material.instanceAttributes?.floatCount ?? 0,
       );
     }
-    _bindMaterial(material, materialVertex, fade, fallback: fallback);
+    _bindMaterial(
+      material,
+      materialVertex,
+      fade,
+      fallback: fallback,
+      windingFlipped: windingFlipped,
+    );
     _bindDebugView(material, item, fallback);
     // A mirrored transform reverses triangle winding. Set both cases because
     // a cached material bind no longer resets it between compatible draws.

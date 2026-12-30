@@ -485,9 +485,8 @@ abstract class Material {
   int lightListCount = 0;
 
   /// The owning render item's light channels, set by the encoder right before
-  /// [bind]. The punctual lights are already filtered by the culler, so this
-  /// only gates the primary directional light, whose data rides its own
-  /// uniform path. Defaults to `0xFF` (every channel).
+  /// [bind]. Gates the primary directional light and, in froxel mode, each
+  /// froxel record's 24-bit channel mask. Defaults to `0xFF` (every channel).
   @internal
   int lightChannelMask = 0xFF;
 
@@ -517,6 +516,16 @@ abstract class Material {
   double modelScaleY = 1.0;
   @internal
   double modelScaleZ = 1.0;
+
+  /// Whether this material's shader reads the model scale, so a draw at
+  /// another scale has to bind it again.
+  @internal
+  bool get usesModelScale => true;
+
+  /// The winding the draw being bound for needs, so [bind] does not set one
+  /// the draw then has to change.
+  @internal
+  gpu.WindingOrder drawWindingOrder = gpu.WindingOrder.counterClockwise;
 
   /// Sets [modelScaleX]/[modelScaleY]/[modelScaleZ] from [transform]'s basis
   /// vector lengths. Called by the encoder with the drawn world transform.
@@ -804,6 +813,15 @@ abstract class Material {
   // `lighting_features` compiles out all six features, since the full entries
   // are then identical.
   int _neededShaderFeatureBits(Lighting lighting, FragmentVariants variants) {
+    // Variants that differ only by text and the debug views, an unlit
+    // material's, are chosen without looking at the lighting.
+    final choice = variants.choiceBits;
+    if ((choice & ~(_textBit | _debugViewsBit)) == 0) {
+      final text =
+          lighting.drawsTextGlyphs && (variants.relevant.lane0 & _textBit) != 0;
+      return (text ? _textBit : materialShaderFeatureBits) |
+          (lighting.surfaceDebugViews ? _debugViewsBit : 0);
+    }
     final env = drawEnvironment(lighting);
     return neededShaderFeatureBits(
       material: materialShaderFeatureBits,
@@ -957,8 +975,9 @@ abstract class Material {
 
   /// Binds this material's render-pass state, uniforms, and textures.
   ///
-  /// The base implementation enables back-face culling with counter-clockwise
-  /// winding (accepting right-handed model-space CCW front faces).
+  /// The base implementation sets this material's cull mode and the winding
+  /// the draw needs, counter-clockwise unless its transform is mirrored
+  /// (accepting right-handed model-space CCW front faces).
   /// Subclasses must call `super.bind` and then bind any per-material uniforms
   /// and textures expected by their fragment shader. [lighting] carries the
   /// IBL [EnvironmentMap] (and its intensity) plus the analytic lights and
@@ -969,7 +988,7 @@ abstract class Material {
     Lighting lighting,
   ) {
     pass.setCullMode(renderCullMode);
-    pass.setWindingOrder(gpu.WindingOrder.counterClockwise);
+    pass.setWindingOrder(drawWindingOrder);
   }
 
   /// The face-culling mode geometry drawn with this material renders with.

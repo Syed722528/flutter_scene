@@ -209,6 +209,16 @@ final class _WebGpuContext extends GpuContext {
   @override
   late final int maxTextureSize = device.device.limits.maxTextureDimension2D;
 
+  @override
+  int get enforcedMaxTextureSize => maxTextureSize;
+
+  @override
+  late final int maxTexture3DSize = device.device.limits.maxTextureDimension3D;
+
+  @override
+  late final int maxTextureArrayLayers =
+      device.device.limits.maxTextureArrayLayers;
+
   late final GpuComputeLimits computeLimits = () {
     final limits = device.device.limits;
     final count = limits.maxComputeWorkgroupsPerDimension;
@@ -367,6 +377,17 @@ final class _WebGpuContext extends GpuContext {
     mipLevelCount: mipLevelCount,
     layerCount: layerCount,
   );
+
+  @override
+  bool supportsTextureFormat(PixelFormat format) {
+    if (!format.is16BitDataFormat) return super.supportsTextureFormat(format);
+    final feature = _formats[format]!.feature;
+    return feature == null || device.hasFeature(feature);
+  }
+
+  @override
+  bool supports16BitTextureLinearFiltering(PixelFormat format) =>
+      format.is16BitDataFormat && _formats[format]!.filterable;
 
   // Every WebGPU device has 2D arrays.
   @override

@@ -136,7 +136,36 @@ void main() {
   }
   // Chrome evicts a context that loses its GPU too often, and the backend
   // gives up on one, so this file keeps to a few losses.
-  setUpAll(() => _loss);
+  setUpAll(() {
+    _loss;
+    // The tests below recover four times inside the backend's window.
+    WebGlContext.maxRecoveries = 4;
+  });
+  tearDownAll(() => WebGlContext.maxRecoveries = 3);
+
+  // First, while nothing has read the context's limits.
+  test(
+    'a texture made during a loss is not held to a fallback limit',
+    () async {
+      _loss.loseContext();
+      await _until(true);
+      // The lost context answers no query, so this is the WebGL2 minimum.
+      expect(gpu.gpuContext.maxTextureSize, 2048);
+      final wide = gpu.gpuContext.createTexture(
+        gpu.StorageMode.hostVisible,
+        4096,
+        1,
+      );
+      final texels = _pattern(4096 * 4, 7);
+      wide.overwrite(ByteData.sublistView(texels));
+      await Future<void>.delayed(Duration.zero);
+      _loss.restoreContext();
+      await _until(false);
+      expect(gpu.gpuContext.maxTextureSize, greaterThanOrEqualTo(4096));
+      expect(await gpu.readTextureAsync(wide), texels);
+      expect(_gl.getError(), 0);
+    },
+  );
 
   test('objects made before a loss draw and read the same after it', () async {
     final library = (await gpu.loadShaderLibraryFromBytesAsync(_bundle()))!;
@@ -259,12 +288,21 @@ void main() {
     addTearDown(() => WebGlContext.replaceAfter = const Duration(seconds: 4));
     final texture = _texture(512, mips: 2, seed: 4);
     final before = await gpu.readTextureAsync(texture, mipLevel: 1);
+    final beforeMaxTextureSize = gpu.gpuContext.maxTextureSize;
+    expect(beforeMaxTextureSize, greaterThanOrEqualTo(2048));
     final lost = _gl;
     _loss.loseContext();
     await _until(true);
+    // A lost context keeps reporting the limit it had.
+    expect(gpu.gpuContext.maxTextureSize, beforeMaxTextureSize);
     await _until(false);
     expect(_gl, isNot(same(lost)));
     expect(lost.isContextLost(), isTrue);
+    final restoredLimit =
+        (_gl.getParameter(web.WebGL2RenderingContext.MAX_TEXTURE_SIZE)!
+                as JSNumber)
+            .toDartInt;
+    expect(gpu.gpuContext.maxTextureSize, restoredLimit);
     expect(await gpu.readTextureAsync(texture, mipLevel: 1), before);
     expect(_gl.getError(), 0);
     // The old one returning late changes nothing.

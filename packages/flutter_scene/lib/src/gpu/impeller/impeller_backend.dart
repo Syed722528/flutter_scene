@@ -84,13 +84,15 @@ fg.CompareFunction _compare(CompareFunction v) =>
 fg.StencilOperation _stencilOp(StencilOperation v) =>
     _stencilOpTo[v.index] ?? _unmapped(v);
 
-// 2D-array textures arrived in Flutter GPU with Flutter 3.50 and 3D textures
-// are not exposed yet, both after this package's floor, so the layered paths
+// Both layered texture APIs postdate this package's floor. The layered paths
 // reach that API by name and report no support on an engine without it.
 // TODO(min-flutter-3.50): call the Flutter GPU members directly once the
 // minimum Flutter version is 3.50 or newer.
-// TODO(flutter-gpu-texture3d): use TextureType.texture3D directly once
-// package:flutter_gpu exposes 3D textures.
+// TODO(flutter-gpu-texture3d): no engine has 3D textures yet. When
+// flutter/flutter#197355 merges, check the names this file reaches for
+// (TextureType.texture3D, doesSupportTexture3D, maxTexture3DSize, the depth
+// argument of createTexture and Texture.depth) against what landed and run the
+// volume tests on that engine. Call them directly once it is the minimum.
 final fg.TextureType? _fgTexture2DArray =
     _textureTypeTo[TextureType.texture2DArray.index];
 final fg.TextureType? _fgTexture3D =
@@ -254,6 +256,38 @@ final class ImpellerGpuContext extends GpuContext {
     }
   }
 
+  // Each limit arrives with its own engine change, so each is read alone, and
+  // a texture kind is never taken as supported from its enum value alone.
+  static int? _limit(int Function() read) {
+    try {
+      return read();
+    } on NoSuchMethodError {
+      return null;
+    }
+  }
+
+  // TODO(flutter-gpu-array-layers): no engine reports this yet, so it is null
+  // wherever arrays exist. When flutter/flutter#197361 merges, check the
+  // getter's name against what landed.
+  @override
+  late final int? maxTextureArrayLayers = doesSupportTextureArrays
+      ? _limit(() => (raw as dynamic).maxTextureArrayLayers as int)
+      : 0;
+
+  bool get doesSupportTexture3D {
+    if (_fgTexture3D == null) return false;
+    try {
+      return (raw as dynamic).doesSupportTexture3D as bool;
+    } on NoSuchMethodError {
+      return false;
+    }
+  }
+
+  @override
+  late final int? maxTexture3DSize = doesSupportTexture3D
+      ? _limit(() => (raw as dynamic).maxTexture3DSize as int)
+      : 0;
+
   // Flutter GPU reports the limit from 3.53. Older engines refuse a texture
   // past it without saying what it is, so there this tries textures one texel
   // high, once. Impeller logs each refusal, and devices that take 8192 refuse
@@ -316,20 +350,53 @@ final class ImpellerGpuContext extends GpuContext {
     int mipLevelCount = 1,
     int layerCount = 1,
   }) {
+    validate16BitTexture(
+      format,
+      storageMode,
+      sampleCount: sampleCount,
+      enableRenderTargetUsage: enableRenderTargetUsage,
+      enableShaderReadUsage: enableShaderReadUsage,
+      enableShaderWriteUsage: enableShaderWriteUsage,
+    );
     if (textureType == TextureType.texture2DArray ||
         textureType == TextureType.texture3D) {
       final volume = textureType == TextureType.texture3D;
       final type = volume ? _fgTexture3D : _fgTexture2DArray;
+      // Support is checked before size, whose error for a missing kind says
+      // less.
+      if (volume) {
+        if (!doesSupportTexture3D) {
+          throw UnsupportedError(
+            'Native 3D textures are not exposed by this Flutter GPU runtime; '
+            'check Texture3D.isSupported or use Texture2DArray with '
+            '<volume3d.glsl>.',
+          );
+        }
+        if (enableShaderWriteUsage) {
+          throw UnsupportedError('Flutter GPU volumes are sample-only.');
+        }
+        validateTextureSize(width, height, textureType, layerCount);
+        // Flutter GPU keeps array layers and volume depth independent.
+        final texture = (raw as dynamic).createTexture(
+          _storage(storageMode),
+          width,
+          height,
+          format: _format(format),
+          textureType: type,
+          enableRenderTargetUsage: enableRenderTargetUsage,
+          enableShaderReadUsage: enableShaderReadUsage,
+          sampleCount: sampleCount,
+          mipLevelCount: mipLevelCount,
+          depth: layerCount,
+        );
+        return ImpellerTexture(texture as fg.Texture);
+      }
       if (type == null) {
         throw UnsupportedError(
-          volume
-              ? 'Native 3D textures are not exposed by this Flutter GPU '
-                    'runtime; check Texture3D.isSupported or use '
-                    'Texture2DArray with <volume3d.glsl>.'
-              : '2D-array textures need Flutter 3.50 or newer on native '
-                    'platforms.',
+          '2D-array textures need Flutter 3.50 or newer on native platforms.',
         );
       }
+      validateTextureSize(width, height, textureType, layerCount);
       final texture = (raw as dynamic).createTexture(
         _storage(storageMode),
         width,
@@ -344,6 +411,7 @@ final class ImpellerGpuContext extends GpuContext {
       );
       return ImpellerTexture(texture as fg.Texture);
     }
+    validateTextureSize(width, height, textureType, layerCount);
     return ImpellerTexture(
       raw.createTexture(
         _storage(storageMode),
@@ -360,6 +428,33 @@ final class ImpellerGpuContext extends GpuContext {
         mipLevelCount: mipLevelCount,
       ),
     );
+  }
+
+  @override
+  bool supportsTextureFormat(PixelFormat format) {
+    if (!format.is16BitDataFormat) return super.supportsTextureFormat(format);
+    // Null on an engine whose Flutter GPU has no format of this name.
+    final mapped = _formatTo[format.index];
+    return mapped != null && raw.supportsTextureFormat(mapped);
+  }
+
+  // TODO(flutter-gpu-16bit-formats): no engine has this query yet, so every
+  // 16-bit format samples nearest here. Once flutter/flutter#197330 lands,
+  // match the name it ships with and call it directly when the Flutter floor
+  // reaches that release.
+  @override
+  bool supports16BitTextureLinearFiltering(PixelFormat format) {
+    if (!format.is16BitDataFormat || !supportsTextureFormat(format)) {
+      return false;
+    }
+    try {
+      return (raw as dynamic).supports16BitTextureLinearFiltering(
+            _format(format),
+          )
+          as bool;
+    } on NoSuchMethodError {
+      return false;
+    }
   }
 
   @override
@@ -460,8 +555,9 @@ final class ImpellerTexture extends Texture {
   @override
   int get layerCount {
     final type = raw.textureType;
-    if (type != _fgTexture2DArray && type != _fgTexture3D) return 1;
-    return (raw as dynamic).layerCount as int;
+    if (type == _fgTexture3D) return (raw as dynamic).depth as int;
+    if (type == _fgTexture2DArray) return (raw as dynamic).layerCount as int;
+    return 1;
   }
 
   @override
@@ -662,6 +758,14 @@ final class ImpellerRenderPass extends RenderPass {
 
   final fg.RenderPass raw;
 
+  // TODO(min-flutter-3.53): drop this cache once the engine floor is Flutter
+  // 3.53, whose setters compare before marking the pipeline changed
+  // (flutter/flutter#197190).
+  // The depth state [raw] was last given. Before 3.53 the next draw after any
+  // depth setter looks the pipeline up again, even for the same value.
+  bool? _depthWrite;
+  CompareFunction? _depthCompare;
+
   @override
   void bindPipeline(RenderPipeline pipeline) =>
       raw.bindPipeline((pipeline as ImpellerRenderPipeline).raw);
@@ -718,11 +822,18 @@ final class ImpellerRenderPass extends RenderPass {
   }
 
   @override
-  void setDepthWriteEnable(bool enable) => raw.setDepthWriteEnable(enable);
+  void setDepthWriteEnable(bool enable) {
+    if (_depthWrite == enable) return;
+    raw.setDepthWriteEnable(enable);
+    _depthWrite = enable;
+  }
 
   @override
-  void setDepthCompareOperation(CompareFunction compareFunction) =>
-      raw.setDepthCompareOperation(_compare(compareFunction));
+  void setDepthCompareOperation(CompareFunction compareFunction) {
+    if (_depthCompare == compareFunction) return;
+    raw.setDepthCompareOperation(_compare(compareFunction));
+    _depthCompare = compareFunction;
+  }
 
   @override
   void setStencilReference(int referenceValue) =>
@@ -1102,7 +1213,8 @@ final class _ImpellerBackend extends GpuBackend {
       );
 
   @override
-  bool get supportsTexture3D => _fgTexture3D != null;
+  bool get supportsTexture3D =>
+      _fgTexture3D != null && context.doesSupportTexture3D;
 
   /// Defers to flutter_gpu's `ShaderLibrary.fromAsset`. `Future.value` adopts
   /// its result whether that is a library or a future of one.

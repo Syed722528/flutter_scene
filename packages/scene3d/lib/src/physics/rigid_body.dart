@@ -234,7 +234,7 @@ class RigidBody extends Component implements PendingPhysicsRegistration {
     if (handle == null) {
       return (
         node.globalTransform.getTranslation(),
-        Quaternion.fromRotation(node.globalTransform.getRotation()),
+        NodePoseTarget(node).worldRotation,
       );
     }
     return _sim!.readBodyPose(handle);
@@ -321,7 +321,7 @@ class RigidBody extends Component implements PendingPhysicsRegistration {
     _sim!.setBodyKinematicTargetPose(
       handle,
       transform.getTranslation(),
-      Quaternion.fromRotation(transform.getRotation()),
+      NodePoseTarget(node).worldRotation,
     );
   }
 }

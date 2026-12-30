@@ -794,6 +794,7 @@ final class _WebGpuRenderPass extends RenderPass implements _WebGpuOpenPass {
           shape: entry.slot.shape!,
           formatDepth: format.depth,
           formatFloat32: format.float32,
+          formatUnfilterable: !format.filterable,
           samplerFilters: _filters(_bindings.sampler(entry.binding)),
           float32Filterable: f32,
         ),

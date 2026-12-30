@@ -6,7 +6,7 @@ import 'package:scene3d/src/render/render_pass_compat.dart';
 import 'package:scene3d/src/render/projection_params.dart';
 import 'package:scene3d/src/render/render_graph.dart';
 import 'package:scene3d/src/render/uniform_slots.dart';
-import 'package:scene3d/src/scene_encoder.dart' show resolvePipeline;
+import 'package:scene3d/src/scene_encoder.dart' show resolvePipelineOrDefer;
 import 'package:scene3d/src/shaders.dart';
 import 'package:vector_math/vector_math.dart';
 
@@ -205,6 +205,37 @@ gpu.BufferView _svgfFullscreenQuad() {
   }();
 }
 
+/// Resolved render pipelines for one [executeSvgfDenoise] invocation.
+@internal
+typedef SvgfPipelines = ({
+  gpu.RenderPipeline temporal,
+  gpu.RenderPipeline atrous,
+  gpu.RenderPipeline copy,
+});
+
+/// Resolves all pipelines [executeSvgfDenoise] binds, returning `null` if any
+/// compile is held or deferred so the caller can skip without partial state.
+@internal
+SvgfPipelines? resolveSvgfPipelines() {
+  final vertexShader = baseShaderLibrary['FullscreenVertex']!;
+  final temporal = resolvePipelineOrDefer(
+    vertexShader,
+    baseShaderLibrary['SvgfTemporalFragment']!,
+  );
+  final atrous = resolvePipelineOrDefer(
+    vertexShader,
+    baseShaderLibrary['SvgfAtrousFragment']!,
+  );
+  final copy = resolvePipelineOrDefer(
+    vertexShader,
+    baseShaderLibrary['CopyFragment']!,
+  );
+  if (temporal == null || atrous == null || copy == null) {
+    return null;
+  }
+  return (temporal: temporal, atrous: atrous, copy: copy);
+}
+
 /// Runs the shared SVGF temporal reprojection + iterative a-trous spatial
 /// wavelet filter on [rawSignal] and returns the denoised texture.
 ///
@@ -225,12 +256,12 @@ gpu.Texture executeSvgfDenoise({
   Vector2? previousJitterNdc,
   required String debugPrefix,
   gpu.CommandBuffer? commandBuffer,
+  required SvgfPipelines pipelines,
 }) {
   final width = rawSignal.width;
   final height = rawSignal.height;
   history.ensureSize(width, height, linearDepth.format);
 
-  final vertexShader = baseShaderLibrary['FullscreenVertex']!;
   final temporalShader = baseShaderLibrary['SvgfTemporalFragment']!;
   final atrousShader = baseShaderLibrary['SvgfAtrousFragment']!;
   final copyShader = baseShaderLibrary['CopyFragment']!;
@@ -295,7 +326,7 @@ gpu.Texture executeSvgfDenoise({
       ],
     ),
   );
-  tempPass.bindPipeline(resolvePipeline(vertexShader, temporalShader));
+  tempPass.bindPipeline(pipelines.temporal);
   tempPass.setColorBlendEnable(false, colorAttachmentIndex: 0);
   tempPass.setColorBlendEnable(false, colorAttachmentIndex: 1);
   tempPass.setCullMode(gpu.CullMode.none);
@@ -346,7 +377,7 @@ gpu.Texture executeSvgfDenoise({
   var srcMoments = tempMoments;
   gpu.Texture finalOutput = tempSignal;
 
-  final atrousPipeline = resolvePipeline(vertexShader, atrousShader);
+  final atrousPipeline = pipelines.atrous;
   for (var iter = 0; iter < iterations; iter++) {
     final isFirst = iter == 0;
     final isLast = iter == iterations - 1;
@@ -463,7 +494,7 @@ gpu.Texture executeSvgfDenoise({
           gpu.ColorAttachment(texture: history.writeSignal),
         ),
       );
-      histPass.bindPipeline(resolvePipeline(vertexShader, copyShader));
+      histPass.bindPipeline(pipelines.copy);
       histPass.setColorBlendEnable(false);
       bindVertexBufferCompat(histPass, _svgfFullscreenQuad(), 6);
       histPass.bindTexture(
@@ -494,7 +525,7 @@ gpu.Texture executeSvgfDenoise({
       gpu.ColorAttachment(texture: history.previousDepth),
     ),
   );
-  depthPass.bindPipeline(resolvePipeline(vertexShader, copyShader));
+  depthPass.bindPipeline(pipelines.copy);
   depthPass.setColorBlendEnable(false);
   depthPass.setCullMode(gpu.CullMode.none);
   depthPass.setPrimitiveType(gpu.PrimitiveType.triangle);

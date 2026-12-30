@@ -26,6 +26,49 @@ const Map<PixelFormat, _GlFormat> _formatTable = <PixelFormat, _GlFormat>{
     web.WebGL2RenderingContext.UNSIGNED_BYTE,
     4,
   ),
+  PixelFormat.r16Float: _GlFormat(
+    web.WebGL2RenderingContext.R16F,
+    web.WebGL2RenderingContext.RED,
+    web.WebGL2RenderingContext.HALF_FLOAT,
+    2,
+  ),
+  PixelFormat.r16g16Float: _GlFormat(
+    web.WebGL2RenderingContext.RG16F,
+    web.WebGL2RenderingContext.RG,
+    web.WebGL2RenderingContext.HALF_FLOAT,
+    4,
+  ),
+  // EXT_texture_norm16 internal formats.
+  PixelFormat.r16UNormInt: _GlFormat(
+    0x822A,
+    web.WebGL2RenderingContext.RED,
+    web.WebGL2RenderingContext.UNSIGNED_SHORT,
+    2,
+  ),
+  PixelFormat.r16SNormInt: _GlFormat(
+    0x8F98,
+    web.WebGL2RenderingContext.RED,
+    web.WebGL2RenderingContext.SHORT,
+    2,
+  ),
+  PixelFormat.r16g16UNormInt: _GlFormat(
+    0x822C,
+    web.WebGL2RenderingContext.RG,
+    web.WebGL2RenderingContext.UNSIGNED_SHORT,
+    4,
+  ),
+  PixelFormat.r16g16SNormInt: _GlFormat(
+    0x8F99,
+    web.WebGL2RenderingContext.RG,
+    web.WebGL2RenderingContext.SHORT,
+    4,
+  ),
+  PixelFormat.r16g16b16a16UNormInt: _GlFormat(
+    0x805B,
+    web.WebGL2RenderingContext.RGBA,
+    web.WebGL2RenderingContext.UNSIGNED_SHORT,
+    8,
+  ),
   PixelFormat.r16g16b16a16Float: _GlFormat(
     web.WebGL2RenderingContext.RGBA16F,
     web.WebGL2RenderingContext.RGBA,
@@ -99,6 +142,18 @@ bool _isDepthOrStencilFormat(PixelFormat format) {
     default:
       return false;
   }
+}
+
+/// [bytes], copied when its offset is not a multiple of [elementBytes]. A
+/// typed view cannot start between elements, and texels sliced out of a file
+/// buffer often do.
+ByteData _alignedBytes(ByteData bytes, int elementBytes) {
+  if (bytes.offsetInBytes % elementBytes == 0) return bytes;
+  return ByteData.sublistView(
+    Uint8List.fromList(
+      bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+    ),
+  );
 }
 
 final class WebGlTexture extends Texture {
@@ -525,24 +580,24 @@ final class WebGlTexture extends Texture {
       return blocks;
     }
     // texSubImage2D requires the JS typed-array view to match the GL pixel
-    // type: FLOAT wants a Float32Array, HALF_FLOAT a Uint16Array, and the
-    // integer formats a Uint8Array. (A Uint8Array for a FLOAT texture throws
-    // "type FLOAT but ArrayBufferView not Float32Array".)
+    // type, including signed and unsigned 16-bit normalized channels.
     final JSObject view;
     switch (_glFormat.type) {
       case web.WebGL2RenderingContext.FLOAT:
-        view = sourceBytes.buffer
-            .asFloat32List(
-              sourceBytes.offsetInBytes,
-              sourceBytes.lengthInBytes ~/ 4,
-            )
+        final aligned = _alignedBytes(sourceBytes, 4);
+        view = aligned.buffer
+            .asFloat32List(aligned.offsetInBytes, aligned.lengthInBytes ~/ 4)
             .toJS;
+      case web.WebGL2RenderingContext.SHORT:
+        final aligned = _alignedBytes(sourceBytes, 2);
+        view = aligned.buffer
+            .asInt16List(aligned.offsetInBytes, aligned.lengthInBytes ~/ 2)
+            .toJS;
+      case web.WebGL2RenderingContext.UNSIGNED_SHORT:
       case web.WebGL2RenderingContext.HALF_FLOAT:
-        view = sourceBytes.buffer
-            .asUint16List(
-              sourceBytes.offsetInBytes,
-              sourceBytes.lengthInBytes ~/ 2,
-            )
+        final aligned = _alignedBytes(sourceBytes, 2);
+        view = aligned.buffer
+            .asUint16List(aligned.offsetInBytes, aligned.lengthInBytes ~/ 2)
             .toJS;
       default:
         view = sourceBytes.buffer

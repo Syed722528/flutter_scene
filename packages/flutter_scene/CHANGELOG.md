@@ -5,23 +5,36 @@
 * `RenderView.clearColor` and `RenderView.includeSkybox` give one view its own clear color and leave the scene skybox out of it.
 * Animated skeletons update with fewer temporary objects, and find their keyframes with a binary search.
 * Fix cooked textures flattening the alpha of any block with a single color, which banded soft sprites and masks.
+* Light channel masks no longer turn off froxel clustering for the frame.
+* Fix a shadow catcher drawing the directional light's shadow when its node is outside that light's channels.
 * Frustum culling stops testing a group of items once the whole group is inside the view.
 * `RenderPassContext.applyShader` reads 32-bit float textures such as scene depth with nearest filtering unless a sampler is named.
 * Opaque draws sort with a stable radix sort, which is faster in scenes with thousands of draws and keeps tied draws in submission order.
+* `Scene.warmUp` on WebGL2 no longer waits on the SSR, ambient occlusion, bloom, depth of field, TAA, and auto exposure shaders, and a sliced warm-up counts them against its budget.
 * Fix `RenderPassContext.applyShader` throwing in a chain pass whose shader reads no `input_color`.
 * Shadow casters that share a mesh draw together whatever their materials, unless a material shows in its shadow.
 * Fix a node that casts double-sided shadows merging with one that does not.
+* Blended and unlit draws encode faster, with repeated depth state, winding, material binds and shader variant lookups skipped.
 * A custom pass that declares `RenderInput.velocity` gets `velocityTexture` on every frame, with skinned meshes in it.
 * `RenderTexture(captureDepth: true)` publishes its view's linear depth as `depthTexture` and `depthSource`, for a material or custom pass to compare against.
 * Fix a `RenderTexture` with `generateMipmaps` throwing on native backends.
 * `RenderTexture.mipLevelCount` reports the levels a target really has, and a target that could not build its mip chain is sampled as one level.
+* `DataTextureFormat` adds half-float and normalized 16-bit formats, and `DataTextureFormat.isSupported` says whether the device samples one. They work on the web backends today and report unsupported on native until the engine exposes them.
+* Fix WebGL2 throwing on a 16-bit or float data texture whose bytes start at an unaligned offset.
 * Mirror reflections of an HDR environment are filtered to the radiance cube's resolution, which smooths the aliasing at its poles.
 * Fix a texture keeping the anisotropic filtering of an earlier draw on WebGL2.
+* Fix a replacement WebGL2 context keeping the texture size, anisotropy, and texture unit limits of the context it replaced.
 * `TrailComponent` reuses its path and vertex buffers instead of allocating them on every frame and pass.
 * `AnimationClip.mask` (`AnimationMask`) limits a clip to chosen nodes, such as `AnimationMask.subtree(spine)` for an upper-body layer.
+* `textureLimits` (`GpuTextureLimits`) reports the device's largest 2D texture side, plus its array layer and 3D texture limits on web, which are null on native until Flutter GPU reports them.
+* The web backends throw a `RangeError` for a texture larger than a device limit, where they used to fail without a Dart error.
 * Shadows draw on devices whose texture size limit is below 8192, such as a Raspberry Pi 5, where a large shadow atlas failed to allocate.
 * `scaledResolutionDimension`, `createTransientTarget`, and `getHistoryTarget` accept an optional `minSize` (default `1`) so tiny glow chains can keep at least 2 px levels.
 * `RenderView.reversedDepth` and `RenderView.fitNearPlane` override the scene depth settings for one view, so a custom offscreen view can use the standard depth range and its camera's own near plane while the main view stays fitted and reversed.
+* The offline glTF importer reads `OMI_physics_shape` and `OMI_physics_body` into `collider` and `rigidBody` components, and logs the fields it cannot store.
+* A glTF node name ending in `-col` or `-convcol` (any letter case) gives its mesh a triangle-mesh or convex-hull collider on the next offline import, and `-colonly` or `-convcolonly` also stops the mesh drawing.
+* Fix colliders getting the wrong rotation on nodes that are both rotated and scaled.
+* Fix convex-hull and triangle-mesh colliders turning into a default box inside prefab instances.
 * `SubtreeStreamingComponent` streams a large world: it loads the `LoadPolicy.lazy` prefabs under its node as the camera nears them, or will at its present speed (`lookAhead`), and unloads them behind it. First come those near, ahead, in view, and large. `showDistance` keeps content loaded but out of the scene until it is needed.
 * Streaming spreads building, uploading, attaching, and detaching content over frames, the nearest first, within a `StreamingBudget` of 4 ms each by default. Long frames get proportionally more, up to `maxTimePerFrame`, so content keeps coming on slow devices.
 * `SubtreeStreamingComponent.isBehind` tells a game that content close to the viewpoint is still missing. When memory runs short, streaming lets go of content that is not shown.

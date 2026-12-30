@@ -200,17 +200,30 @@ GpuContext get gpuContext => _backend.context;
 /// The active backend's host integration.
 GpuHost get gpuHost => _backend.host;
 
+/// The active context's texture size limits.
+///
+/// {@category Rendering}
+GpuTextureLimits get textureLimits => GpuTextureLimits(
+  maxSize2D: gpuContext.maxTextureSize,
+  maxArrayLayers: supportsTextureArrays ? gpuContext.maxTextureArrayLayers : 0,
+  maxSize3D: supportsTexture3D ? gpuContext.maxTexture3DSize : 0,
+);
+
 /// Whether the active context creates 2D-array textures.
 bool get supportsTextureArrays => gpuContext.doesSupportTextureArrays;
 
 /// Whether the active context samples textures of [format], so an app can
 /// choose between compressed and encoded assets before loading either.
-/// Block-compressed formats depend on the device; every other format reports
-/// true.
+/// Check optional 16-bit formats and block compression on the active device.
 ///
 /// {@category Rendering}
 bool supportsTextureFormat(PixelFormat format) =>
     gpuContext.supportsTextureFormat(format);
+
+/// Whether a sample-only 16-bit format supports linear filtering.
+/// A device may only support nearest sampling for a given format.
+bool supports16BitTextureLinearFiltering(PixelFormat format) =>
+    gpuContext.supports16BitTextureLinearFiltering(format);
 
 /// A [width] x [height] 2D-array texture of [layerCount] layers.
 Texture createTexture2DArray(
@@ -282,6 +295,53 @@ abstract base class GpuContext {
   /// A backend that has to find it by trying answers no more than 8192, and
   /// rounds a smaller limit down to a multiple of 256.
   int get maxTextureSize;
+
+  /// The 2D side [validateTextureSize] enforces, or null to leave an oversize
+  /// texture to the driver. Not [maxTextureSize] where that is a fallback or
+  /// was found by trying.
+  int? get enforcedMaxTextureSize => null;
+
+  /// The most layers a 2D-array texture can have, 0 without array textures,
+  /// or null where the backend does not report it.
+  int? get maxTextureArrayLayers => null;
+
+  /// The longest side a 3D texture can have, 0 without 3D textures, or null
+  /// where the backend does not report it.
+  int? get maxTexture3DSize => null;
+
+  /// Check known allocation limits before calling the driver. Volumes have
+  /// a separate limit on all three axes. Their Z extent travels through the
+  /// shared interface as [layerCount].
+  void validateTextureSize(
+    int width,
+    int height,
+    TextureType? type,
+    int layerCount,
+  ) {
+    void check(int value, int? limit, String name) {
+      if (value < 1 || (limit != null && value > limit)) {
+        throw RangeError.range(value, 1, limit, name);
+      }
+    }
+
+    final volume = type == TextureType.texture3D;
+    if (volume || type == TextureType.texture2DArray) {
+      final limit = volume ? maxTexture3DSize : maxTextureArrayLayers;
+      if (limit == 0) {
+        throw UnsupportedError('This device does not support $type.');
+      }
+      check(layerCount, limit, volume ? 'depth' : 'layerCount');
+      if (volume) {
+        check(width, limit, 'width');
+        check(height, limit, 'height');
+        return;
+      }
+    }
+    final side = enforcedMaxTextureSize;
+    check(width, side, 'width');
+    check(height, side, 'height');
+  }
+
   DeviceBuffer createDeviceBuffer(StorageMode storageMode, int sizeInBytes);
   DeviceBuffer createDeviceBufferWithCopy(ByteData data);
   HostBuffer createHostBuffer({
@@ -306,8 +366,36 @@ abstract base class GpuContext {
   /// format follows its family; a backend that uploads only part of a family
   /// narrows it.
   bool supportsTextureFormat(PixelFormat format) {
+    if (format.is16BitDataFormat) return false;
     final family = format.compressionFamily;
     return family == null || supportsTextureCompression(family);
+  }
+
+  /// Backends opt in separately for each filterable 16-bit format.
+  bool supports16BitTextureLinearFiltering(PixelFormat format) => false;
+
+  /// Enforce the portable subset before asking a driver to allocate.
+  void validate16BitTexture(
+    PixelFormat format,
+    StorageMode storageMode, {
+    required int sampleCount,
+    required bool enableRenderTargetUsage,
+    required bool enableShaderReadUsage,
+    required bool enableShaderWriteUsage,
+  }) {
+    if (!format.is16BitDataFormat) return;
+    if (sampleCount != 1 ||
+        enableRenderTargetUsage ||
+        !enableShaderReadUsage ||
+        enableShaderWriteUsage ||
+        storageMode == StorageMode.deviceTransient) {
+      throw ArgumentError(
+        '$format requires a single-sample, sample-only texture.',
+      );
+    }
+    if (!supportsTextureFormat(format)) {
+      throw UnsupportedError('This device cannot sample $format.');
+    }
   }
 
   /// Creates a surface whose presented frames Flutter draws as a `HostImage`.
