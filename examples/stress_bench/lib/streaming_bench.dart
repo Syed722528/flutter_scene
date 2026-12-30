@@ -48,6 +48,9 @@ const int kLoadDistance = int.fromEnvironment(
   defaultValue: 160,
 );
 
+/// The most milliseconds streaming may take from a frame.
+const int kMaxTime = int.fromEnvironment('bench.maxtime', defaultValue: 12);
+
 /// Whether far cells are drawn as low-detail stand-ins.
 const bool kStandIns = bool.fromEnvironment('bench.standins');
 
@@ -121,6 +124,9 @@ class _StreamingBenchState extends State<StreamingBench> {
     _streaming = SubtreeStreamingComponent(
       loadDistance: kLoadDistance.toDouble(),
       standIns: standIns,
+      budget: StreamingBudget(
+        maxTimePerFrame: const Duration(milliseconds: kMaxTime),
+      ),
       loader: (request) => prepareSceneSubtree(
         request.placeholder,
         bundle: source,
@@ -236,6 +242,7 @@ class _StreamingBenchState extends State<StreamingBench> {
       'prefabs': kPrefabs,
       'speed': kSpeed,
       'standIns': kStandIns,
+      'maxTime': kMaxTime,
       'frames': _build.length,
       'build': _stats(_build),
       'raster': _stats(_raster),
