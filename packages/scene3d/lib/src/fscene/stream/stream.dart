@@ -54,12 +54,14 @@ Future<SubtreeContent?> prepareSubtree(
           load: load,
           bundle: bundle,
           budget: budget,
+          outer: outerResourcesOf(node),
         )
       : await templates.obtain(
           spec,
           load: load,
           bundle: bundle,
           budget: budget,
+          outer: outerResourcesOf(node),
         );
   if (isCancelled?.call() ?? false) return null;
   final realized = await realizeSceneAsync(

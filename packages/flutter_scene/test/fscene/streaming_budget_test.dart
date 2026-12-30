@@ -230,6 +230,135 @@ void main() {
     });
   });
 
+  group('StreamingBudget on a slow device', () {
+    /// Draws [count] frames of [milliseconds] besides streaming, and returns
+    /// how many of the one millisecond steps of endless work each got.
+    List<int> frames(int count, double milliseconds, List<String> log) => [
+      for (var i = 0; i < count; i++)
+        () {
+          final before = log.length;
+          budget.beginFrame();
+          clock.spend(milliseconds);
+          return log.length - before;
+        }(),
+    ];
+
+    late List<String> log;
+    setUp(() {
+      log = [];
+      budget.beginFrame();
+      unawaited(work(log, 'a', 100000));
+    });
+
+    test('takes the usual time while frames are short', () {
+      expect(frames(20, 8, log), everyElement(4));
+      expect(frames(20, 16, log), everyElement(4));
+    });
+
+    test('takes as large a share of long frames as of short ones', () {
+      expect(frames(20, 33.3, log).last, 8);
+    });
+
+    test('takes no more than the most it may', () {
+      expect(frames(20, 1000, log).last, 12);
+      budget.maxTimePerFrame = const Duration(milliseconds: 20);
+      expect(frames(20, 1000, log).last, 20);
+      budget.maxTimePerFrame = Duration.zero;
+      expect(frames(20, 1000, log).last, 4);
+    });
+
+    test('does not count its own time, which would feed itself', () {
+      budget.maxTimePerFrame = const Duration(seconds: 1);
+      final taken = frames(200, 33.3, log);
+      expect(taken.skip(10), everyElement(8));
+    });
+
+    test('takes no more after one late frame, and stops with the last', () {
+      frames(20, 12, log);
+      expect(frames(1, 2000, log), [4]);
+      expect(frames(20, 12, log), everyElement(4));
+
+      frames(20, 50, log);
+      expect(frames(1, 12, log), [12]);
+      expect(frames(40, 12, log).skip(20), everyElement(4));
+    });
+
+    test('takes more when only some frames are long', () {
+      // As a phone does that waits for its GPU every few frames.
+      final taken = [
+        for (var i = 0; i < 20; i++) ...[
+          ...frames(1, 185, log),
+          ...frames(6, 13, log),
+        ],
+      ];
+      expect(taken.skip(20), everyElement(inInclusiveRange(6, 12)));
+    });
+
+    test('starts over after a release', () {
+      frames(10, 100, log);
+      budget.release();
+      expect(frames(4, 100, log), everyElement(4));
+    });
+  });
+
+  group('priority', () {
+    Future<void> workAt(List<String> log, String name, double priority) async {
+      final own = budget.withPriority(() => priority);
+      for (var i = 0; i < 1000; i++) {
+        if (own.isSpent) await own.nextFrame();
+        clock.spend(4);
+        log.add(name);
+      }
+    }
+
+    test('the lowest goes first, and the rest still gets on', () {
+      final log = <String>[];
+      budget.beginFrame();
+      unawaited(work(log, 'x', 1000, 4));
+      unawaited(workAt(log, 'c', 3));
+      unawaited(workAt(log, 'a', 1));
+      unawaited(workAt(log, 'b', 2));
+      log.clear();
+      for (var i = 0; i < 400; i++) {
+        budget.beginFrame();
+      }
+      int count(String name) => log.where((entry) => entry == name).length;
+      expect(count('a'), greaterThanOrEqualTo(300));
+      for (final name in ['b', 'c', 'x']) {
+        expect(count(name), greaterThan(20), reason: name);
+      }
+    });
+
+    test('is asked for again at every turn', () {
+      final log = <String>[];
+      var first = 1.0, second = 2.0;
+      Future<void> run(String name, double Function() priority) async {
+        final own = budget.withPriority(priority);
+        for (var i = 0; i < 100; i++) {
+          if (own.isSpent) await own.nextFrame();
+          clock.spend(4);
+          log.add(name);
+        }
+      }
+
+      budget.beginFrame();
+      unawaited(run('a', () => first));
+      unawaited(run('b', () => second));
+      log.clear();
+      for (var i = 0; i < 3; i++) {
+        budget.beginFrame();
+      }
+      expect(log, ['a', 'a', 'a']);
+      budget.beginFrame();
+      log.clear();
+      second = 0;
+      for (var i = 0; i < 3; i++) {
+        budget.beginFrame();
+      }
+      expect(log, ['b', 'b', 'b']);
+    });
+  });
+
   group('realizeSceneAsync', () {
     SceneDocument document(int count) {
       final document = SceneDocument();

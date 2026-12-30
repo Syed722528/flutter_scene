@@ -169,7 +169,7 @@ Iterable<void> _realizeInto(
       if (instance.load == LoadPolicy.lazy) {
         // A streamed placeholder: its prefab content loads later via
         // loadSubtree.
-        tagLazyInstance(node, instance);
+        tagLazyInstance(node, instance, resources: resources);
       } else {
         debugPrint(
           'fscene: node ${spec.id} is an unexpanded eager prefab instance; '

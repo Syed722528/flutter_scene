@@ -11,6 +11,7 @@ import 'package:scene3d/src/fscene/stream/streaming_focus.dart';
 import 'package:scene3d/src/fscene/stream/subtree_content.dart';
 import 'package:scene3d/src/fscene/stream/subtree_stand_ins.dart';
 import 'package:scene3d/src/importer/scene_registry.dart';
+import 'package:scene3d/src/memory_pressure.dart';
 import 'package:scene3d/src/node.dart';
 import 'package:scene3d/src/render/render_scene.dart';
 
@@ -62,7 +63,32 @@ typedef SubtreeLoader =
 /// stays out of the scene until a viewpoint is that near. It then costs memory,
 /// but no drawing, updating, or physics, and appears without a wait.
 ///
-/// The work this takes on the UI thread is spread over frames by [budget].
+/// The work this takes on the UI thread is spread over frames by [budget], the
+/// nearest content first.
+///
+/// When the platform reports that memory is short, content that is loaded but
+/// not shown is let go of, and for a while nothing is loaded ahead.
+///
+/// How much to load is up to the app, since only it knows how large its world
+/// is and how heavy its prefabs are. A game with quality levels can set it by
+/// level, also while running:
+///
+/// ```dart
+/// void applyQuality(Quality quality) {
+///   streaming
+///     ..loadDistance = switch (quality) {
+///       Quality.low => 80,
+///       Quality.medium => 150,
+///       Quality.high => 300,
+///     }
+///     ..maxConcurrentLoads = quality == Quality.high ? 4 : 2;
+///   streaming.standIns?.maxDistance = switch (quality) {
+///     Quality.low => 500,
+///     Quality.medium => 1000,
+///     Quality.high => null,
+///   };
+/// }
+/// ```
 ///
 /// Distance is measured to the placeholder's origin unless [boundsOf] gives it
 /// a box, which a large prefab, or one whose content sits away from its origin,
@@ -75,6 +101,12 @@ typedef SubtreeLoader =
 ///
 /// Unloading drops the engine's references to content. Its memory comes back
 /// when it is garbage collected.
+///
+/// Colliders and bodies in content leave the physics world with it, and are
+/// back where they started when it loads again. A body that stood on them
+/// falls, so give [viewpoints] a point for each one that has to keep its
+/// ground, such as a character far from the camera. Hold one that was moved to
+/// a new place until [isSettled], from the frame after the move.
 /// {@category Assets and loading}
 class SubtreeStreamingComponent extends Component {
   /// Creates a component that streams the placeholders under its node.
@@ -218,6 +250,16 @@ class SubtreeStreamingComponent extends Component {
   double _time = 0;
   int _loadingCount = 0;
 
+  late final MemoryPressureListener _memoryPressure = MemoryPressureListener(
+    _onMemoryPressure,
+  );
+
+  // Until when to hold back because memory is short.
+  double _shortOfMemoryUntil = 0;
+  static const double _shortOfMemorySeconds = 10;
+
+  bool _isBehind = false;
+
   // Contents being attached or detached.
   int _movingCount = 0;
   bool _upToDate = false;
@@ -243,8 +285,17 @@ class SubtreeStreamingComponent extends Component {
   bool get isSettled =>
       _upToDate && _loadingCount == 0 && _movingCount == 0 && _waiting.isEmpty;
 
+  /// Whether content that a viewpoint has come within half of [showDistance] of
+  /// is still missing.
+  ///
+  /// A game may slow the player down, or show a loading screen after a
+  /// teleport, for as long as it lasts. Content whose load failed does not
+  /// count.
+  bool get isBehind => _isBehind;
+
   @override
   void onMount() {
+    _memoryPressure.start();
     budget.onFrameNeeded = _wake;
     node.internalRenderScene?.markLazyPlaceholdersChanged();
     standIns?.mount(node, budget: budget);
@@ -252,6 +303,7 @@ class SubtreeStreamingComponent extends Component {
 
   @override
   void onUnmount() {
+    _memoryPressure.stop();
     node.internalRenderScene?.markLazyPlaceholdersChanged();
     standIns?.unmount();
     // A load still running keeps its entry, so mounting again does not start
@@ -264,6 +316,7 @@ class SubtreeStreamingComponent extends Component {
     _waiting.clear();
     _focus.reset();
     _upToDate = false;
+    _isBehind = false;
     budget.release();
   }
 
@@ -283,12 +336,19 @@ class SubtreeStreamingComponent extends Component {
     _focus.update(_readViewpoints(scene), deltaSeconds, maxLead: _loadDistance);
     if (_focus.isEmpty) {
       _upToDate = false;
+      _isBehind = false;
       standIns?.update(_focus);
       return;
     }
 
-    final unloadDistance = this.unloadDistance;
-    final showDistance = math.min(_showDistance ?? _loadDistance, loadDistance);
+    final showDistance = math.min(
+      _showDistance ?? _loadDistance,
+      _loadDistance,
+    );
+    final isShortOfMemory = _time < _shortOfMemoryUntil;
+    final loadDistance = isShortOfMemory ? showDistance : _loadDistance;
+    final unloadDistance = loadDistance + _margin;
+    var isBehind = false;
     final hideDistance = showDistance + _margin;
     // Collected first and acted on after the loop, since the callbacks are
     // free to change the scene.
@@ -304,19 +364,27 @@ class SubtreeStreamingComponent extends Component {
         entry.drop();
       }
       final distance = _focus.distanceTo(entry.extent);
-      final reach = _focus.reachOf(entry.extent, distance);
+      final reach = isShortOfMemory
+          ? distance
+          : _focus.reachOf(entry.extent, distance);
       // Never more than the distance, so this keeps what is near as well as
       // what lies ahead.
       final unwanted = reach > unloadDistance;
       if (unwanted) entry.retryAt = 0;
+      entry.isUrgent =
+          distance <= showDistance / 2 &&
+          entry.state.index < _State.shown.index &&
+          entry.retryAt <= _time;
+      isBehind |= entry.isUrgent;
       switch (entry.state) {
         case _State.unloaded:
-          if (reach <= _loadDistance && entry.retryAt <= _time) {
+          if (reach <= loadDistance && entry.retryAt <= _time) {
             entry.priority = _focus.priorityOf(entry.extent, distance);
             _waiting.add(entry);
           }
         case _State.loading:
           entry.request!._isCancelled = unwanted;
+          entry.priority = _focus.priorityOf(entry.extent, distance);
         case _State.ready:
           if (unwanted) {
             entry.drop();
@@ -329,11 +397,14 @@ class SubtreeStreamingComponent extends Component {
             entry.dropWhenHidden = unwanted;
             (hides ??= []).add(entry);
           }
-        case _State.showing || _State.hiding:
+        case _State.showing:
+          entry.priority = _focus.priorityOf(entry.extent, distance);
+        case _State.hiding:
           break;
       }
     }
     _upToDate = true;
+    _isBehind = isBehind;
 
     if (hides != null) {
       for (final entry in hides) {
@@ -360,9 +431,25 @@ class SubtreeStreamingComponent extends Component {
       a.priority.compareTo(b.priority);
 
   void _startLoads() {
-    final free = math.min(_maxConcurrentLoads - _loadingCount, _waiting.length);
+    if (_waiting.isEmpty) return;
+    var free = math.min(_maxConcurrentLoads - _loadingCount, _waiting.length);
+    // What is needed now does not wait for loads that are not. One more, since
+    // each takes memory.
+    if (free == 0 &&
+        _waiting.any((entry) => entry.isUrgent) &&
+        !_placeholders.values.any(
+          (entry) => entry.state == _State.loading && entry.isUrgent,
+        )) {
+      free = 1;
+    }
     if (free <= 0) return;
-    if (_waiting.length > 1) _waiting.sort(_byPriority);
+    if (_waiting.length > 1) {
+      _waiting.sort(
+        (a, b) => a.isUrgent == b.isUrgent
+            ? _byPriority(a, b)
+            : (a.isUrgent ? -1 : 1),
+      );
+    }
     final starting = _waiting.sublist(0, free);
     _waiting.removeRange(0, free);
     for (final entry in starting) {
@@ -371,7 +458,10 @@ class SubtreeStreamingComponent extends Component {
   }
 
   Future<void> _load(_Placeholder entry) async {
-    final request = entry.request = SubtreeRequest._(entry.node, budget);
+    final request = entry.request = SubtreeRequest._(
+      entry.node,
+      entry.budgetFrom(budget),
+    );
     entry.state = _State.loading;
     _loadingCount++;
     try {
@@ -400,7 +490,11 @@ class SubtreeStreamingComponent extends Component {
     _movingCount++;
     try {
       // False when the app loaded it in the meantime, which is as good.
-      await attachSubtree(entry.node, content, budget: budget);
+      await attachSubtree(
+        entry.node,
+        content,
+        budget: entry.budgetFrom(budget),
+      );
       entry.state = _State.shown;
       entry.isEmpty = content.nodes.isEmpty;
       if (isMounted && entry.node.internalRenderScene != null) {
@@ -446,6 +540,14 @@ class SubtreeStreamingComponent extends Component {
     // was busy.
     _revision = null;
     _wake();
+  }
+
+  void _onMemoryPressure() {
+    _shortOfMemoryUntil = _time + _shortOfMemorySeconds;
+    for (final entry in _placeholders.values) {
+      if (entry.state == _State.ready) entry.drop();
+    }
+    _changed();
   }
 
   // A view that draws on demand may have gone to sleep.
@@ -547,6 +649,13 @@ class _Placeholder {
 
   double priority = 0;
   double retryAt = 0;
+
+  /// Whether a viewpoint is so near that the content should have been shown.
+  bool isUrgent = false;
+
+  /// The time of [budget], for work on this content.
+  StreamingBudget budgetFrom(StreamingBudget budget) =>
+      budget.withPriority(() => isUrgent ? priority / 2 : priority);
 
   bool get isBusy =>
       state == _State.loading ||

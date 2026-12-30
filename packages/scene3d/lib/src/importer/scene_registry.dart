@@ -111,11 +111,13 @@ class _ResolvedTemplates extends PrefabTemplates {
     required AsyncPrefabLoader load,
     AssetSource? bundle,
     StreamingBudget? budget,
+    ResourceRealizer? outer,
   }) => _subtreeTemplates.obtain(
     instance.copyWith(source: AssetRef(_resolve(instance.source.key))),
     load: load,
     bundle: bundle,
     budget: budget,
+    outer: outer,
   );
 }
 

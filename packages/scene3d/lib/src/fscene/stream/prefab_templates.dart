@@ -72,11 +72,16 @@ class PrefabTemplates {
   /// Concurrent calls share one build, which goes on whenever any of their
   /// budgets has time. If it fails, all of them do, and the next call tries
   /// again.
+  ///
+  /// [outer] holds the resources around the instance that it uses, if any. Such
+  /// a template is made for the one call, and still shares what the prefab
+  /// draws with.
   Future<PrefabTemplate> obtain(
     PrefabInstanceSpec instance, {
     required AsyncPrefabLoader load,
     AssetSource? bundle,
     StreamingBudget? budget,
+    ResourceRealizer? outer,
   }) async {
     bundle ??= defaultAssetSource;
     final prefabs = _prefabs[bundle] ??= {};
@@ -95,7 +100,7 @@ class PrefabTemplates {
       if (identical(prefabs[source]?.target, prefab)) prefabs.remove(source);
       rethrow;
     }
-    return prefab.templateFor(instance, budget: budget);
+    return prefab.templateFor(instance, budget: budget, outer: outer);
   }
 
   /// Has every prefab built again the next time it is asked for. What was built
@@ -122,11 +127,13 @@ Future<PrefabTemplate> buildPrefabTemplate(
   required AsyncPrefabLoader load,
   AssetSource? bundle,
   StreamingBudget? budget,
+  ResourceRealizer? outer,
 }) => PrefabTemplates().obtain(
   instance,
   load: load,
   bundle: bundle,
   budget: budget,
+  outer: outer,
 );
 
 /// What the instances of one prefab share, however they differ.
@@ -196,8 +203,18 @@ class _Prefab {
   Future<PrefabTemplate> templateFor(
     PrefabInstanceSpec instance, {
     StreamingBudget? budget,
+    ResourceRealizer? outer,
   }) async {
     final host = _hostOf(instance);
+    if (outer != null) {
+      if (budget != null && budget.isSpent) await budget.nextFrame();
+      final composed = _compose(host);
+      return PrefabTemplate._(
+        this,
+        composed,
+        ResourceRealizer.sharing(_first.resources, composed, outer: outer),
+      );
+    }
     final delta = _deltaOf(host);
     var template = _templates[delta]?.target;
     if (template == null && budget != null && budget.isSpent) {

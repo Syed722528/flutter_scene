@@ -9,6 +9,8 @@ import 'package:flutter_scene/scene.dart';
 // ignore: implementation_imports
 import 'package:scene3d/src/fscene/stream/prefab_templates.dart';
 // ignore: implementation_imports
+import 'package:scene3d/src/memory_pressure.dart';
+// ignore: implementation_imports
 import 'package:scene3d/src/render/render_scene.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vector_math/vector_math.dart';
@@ -129,6 +131,74 @@ class _World {
 }
 
 void main() {
+  test('what is needed now does not wait for loads that are not', () async {
+    final world = _World([0, 90, 91, 92, 93]);
+    world.eye = Vector3(100, 0, 0);
+    final streaming = world.stream(
+      loadDistance: 20,
+      unloadMargin: 200,
+      maxConcurrentLoads: 2,
+    );
+    world.root.addComponent(streaming);
+    // Far enough from all of them to be in no hurry.
+    world.eye = Vector3(107, 0, 0);
+    await world.mount();
+    await world.frame();
+    expect(world.started, ['93.0', '92.0']);
+    expect(streaming.isBehind, isFalse);
+
+    // Still in range of the running loads, by the margin.
+    await world.moveTo(0);
+    expect(world.started, ['93.0', '92.0', '0.0']);
+    expect(streaming.isBehind, isTrue);
+    await world.frame();
+    expect(streaming.loadingCount, 3);
+
+    await world.finish('0.0');
+    await world.frame();
+    await world.frame();
+    expect(world.loaded([0]), [0]);
+    expect(streaming.isBehind, isFalse);
+  });
+
+  test('a failed load does not count as behind', () async {
+    final world = _World([0]);
+    final streaming = world.stream()..onLoadError = (_, _, _) {};
+    world.root.addComponent(streaming);
+    await world.mount();
+    await world.frame();
+    expect(streaming.isBehind, isTrue);
+    await world.fail('0.0');
+    await world.frame();
+    expect(streaming.isBehind, isFalse);
+  });
+
+  test('lets go of what is not shown when memory is short', () async {
+    final world = _World([0, 15]);
+    final streaming = world.stream(loadDistance: 20, showDistance: 10);
+    world.root.addComponent(streaming);
+    await world.mount();
+    await world.settle(streaming);
+    expect(streaming.loadedCount, 2);
+    expect(world.loaded([0, 15]), [0]);
+
+    releaseRenderTargetsOnMemoryPressure = false;
+    addTearDown(() => releaseRenderTargetsOnMemoryPressure = true);
+    handleMemoryPressure();
+    expect(streaming.loadedCount, 1);
+    for (var i = 0; i < 50; i++) {
+      await world.frame();
+    }
+    expect(world.started, ['0.0', '15.0']);
+    expect(world.loaded([0, 15]), [0]);
+
+    // After a while it loads ahead again.
+    for (var i = 0; i < 60; i++) {
+      await world.frame();
+    }
+    expect(world.started, ['0.0', '15.0', '15.0']);
+  });
+
   test('loads what is in range and nothing else', () async {
     final world = _World([0, 9, 11, 50]);
     final streaming = world.stream();

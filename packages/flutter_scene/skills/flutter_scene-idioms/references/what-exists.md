@@ -611,6 +611,7 @@ Two model-loading paths, do not conflate:
   and unloads it behind. Distance is to the placeholder's origin unless `boundsOf` gives its local
   box. A world built in memory passes a `loader` that calls `prepareSubtree` with the request's
   `placeholder` and `budget`, and one `PrefabTemplates` for all calls, or nothing is shared.
+  Wait on `isSettled` for a loading screen; `isBehind` is true while content close by is missing.
 - Far areas of a streamed world: `standIns: SubtreeStandIns({required meshFor, maxDistance,
   castShadows = false})`. `meshFor(placeholder)` returns the SAME `Mesh` for every copy of a prefab
   (key it on `lazyInstanceOf(placeholder)!.source`), or null. Make one with

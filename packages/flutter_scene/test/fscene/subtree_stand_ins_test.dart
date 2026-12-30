@@ -592,6 +592,9 @@ void main() {
         SubtreeStreamingComponent(
           loadDistance: 5,
           standIns: SubtreeStandIns(meshFor: (_) => mesh),
+          // No time passes, so content attaches in one go however busy the
+          // machine is.
+          budget: StreamingBudget.withClock(() => 0),
           viewpoints: () => [StreamingViewpoint(eye)],
           loader: (request) async => SubtreeContent([Node(name: 'content')]),
         ),

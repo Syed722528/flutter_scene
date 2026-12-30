@@ -443,6 +443,8 @@ void main() {
     final scene = RenderScene();
     final position = Vector3.zero();
     final starts = <String, int>{};
+    var aheadLoaded = false;
+    var aheadShown = false;
     final streaming = SubtreeStreamingComponent(
       loadDistance: 150,
       lookAhead: 2,
@@ -453,13 +455,14 @@ void main() {
         starts[name] = (starts[name] ?? 0) + 1;
         final content = SceneDocument()
           ..createNode(name: 'content', root: true);
+        final x = request.placeholder.localTransform.getTranslation().x;
+        aheadLoaded |= x > position.x + 190;
         return prepareSubtree(request.placeholder, load: (_) async => content);
       },
     );
     world.addComponent(streaming);
     world.debugMountInto(scene);
 
-    var aheadLoaded = false;
     for (var i = 0; i < 1500; i++) {
       final time = i * _frame;
       final speed = 30 + 6 * math.sin(time * 1.7);
@@ -468,13 +471,14 @@ void main() {
       position.z += math.sin(heading) * speed * _frame;
       world.scenePrePass(_frame);
       await pumpEventQueue(times: 5);
-      aheadLoaded |= world.children.any(
+      aheadShown |= world.children.any(
         (cell) =>
             isSubtreeLoaded(cell) &&
             cell.localTransform.getTranslation().x > position.x + 190,
       );
     }
     expect(aheadLoaded, isTrue);
+    expect(aheadShown, isFalse);
     expect(starts.length, greaterThan(100));
     expect(starts.values.where((count) => count > 1), isEmpty);
   });

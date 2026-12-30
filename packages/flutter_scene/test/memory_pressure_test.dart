@@ -86,6 +86,23 @@ void main() {
       expect(isListeningForMemoryPressure, isTrue);
     });
 
+    test('a listener hears each report once, until it stops', () {
+      releaseRenderTargetsOnMemoryPressure = false;
+      addTearDown(() => releaseRenderTargetsOnMemoryPressure = true);
+      var heard = 0;
+      final listener = MemoryPressureListener(() => heard++);
+      handleMemoryPressure();
+      expect(heard, 0);
+      listener
+        ..start()
+        ..start();
+      handleMemoryPressure();
+      expect(heard, 1);
+      listener.stop();
+      handleMemoryPressure();
+      expect(heard, 1);
+    });
+
     test('a host that cannot register yet is asked again', () {
       final previousHost = sceneHost;
       final wasListening = isListeningForMemoryPressure;

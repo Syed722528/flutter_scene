@@ -265,16 +265,19 @@ void _expandInstance(
       instance.children.addAll([for (final c in node.children) remapId(c)]);
       instance.skin ??= node.skin == null ? null : remapId(node.skin!);
     } else {
-      // A nested lazy instance survives composition as a placeholder; its
-      // spec stays unremapped (its overrides target the lazy prefab's own
-      // id space, resolved when the subtree streams in via loadSubtree).
-      out.addNode(
-        _remapNode(
-          node,
-          remapId,
-          keepInstance: node.instance?.load == LoadPolicy.lazy,
-        ),
-      );
+      // A nested lazy instance survives composition as a placeholder. Its
+      // overrides target the lazy prefab's own id space, resolved when the
+      // subtree streams in via loadSubtree, so those ids stay. What they set
+      // may refer to a resource of this prefab, which has a new id now.
+      final isLazy = node.instance?.load == LoadPolicy.lazy;
+      final composed = _remapNode(node, remapId, keepInstance: isLazy);
+      if (isLazy) {
+        composed.instance = _remapInstanceResources(
+          node.instance!,
+          (id) => prefab.resources.containsKey(id) ? remapId(id) : id,
+        );
+      }
+      out.addNode(composed);
     }
   }
   if (singleRoot == null) {
@@ -629,6 +632,30 @@ NodeSpec _remapNode(
   shadowCastingMode: node.shadowCastingMode,
   receivesShadows: node.receivesShadows,
   renderOrder: node.renderOrder,
+);
+
+PrefabInstanceSpec _remapInstanceResources(
+  PrefabInstanceSpec instance,
+  LocalId Function(LocalId) remap,
+) => instance.copyWith(
+  overrides: [
+    for (final o in instance.overrides)
+      PropertyOverride(
+        target: o.target,
+        path: o.path,
+        value: _remapValue(o.value, remap),
+      ),
+  ],
+  addedComponents: [
+    for (final c in instance.addedComponents) _remapComponent(c, remap),
+  ],
+  memberComponents: [
+    for (final m in instance.memberComponents)
+      MemberComponent(
+        member: m.member,
+        component: _remapComponent(m.component, remap),
+      ),
+  ],
 );
 
 ComponentSpec _remapComponent(

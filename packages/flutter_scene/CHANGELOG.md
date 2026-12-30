@@ -23,11 +23,13 @@
 * `scaledResolutionDimension`, `createTransientTarget`, and `getHistoryTarget` accept an optional `minSize` (default `1`) so tiny glow chains can keep at least 2 px levels.
 * `RenderView.reversedDepth` and `RenderView.fitNearPlane` override the scene depth settings for one view, so a custom offscreen view can use the standard depth range and its camera's own near plane while the main view stays fitted and reversed.
 * `SubtreeStreamingComponent` streams a large world: it loads the `LoadPolicy.lazy` prefabs under its node as the camera nears them, or will at its present speed (`lookAhead`), and unloads them behind it. First come those near, ahead, in view, and large. `showDistance` keeps content loaded but out of the scene until it is needed.
-* Streaming spreads building, uploading, attaching, and detaching content over frames, within a `StreamingBudget` of 4 ms each by default.
+* Streaming spreads building, uploading, attaching, and detaching content over frames, the nearest first, within a `StreamingBudget` of 4 ms each by default. Long frames get proportionally more, up to `maxTimePerFrame`, so content keeps coming on slow devices.
+* `SubtreeStreamingComponent.isBehind` tells a game that content close to the viewpoint is still missing. When memory runs short, streaming lets go of content that is not shown.
 * Placeholders that stream the same prefab share its document and GPU resources, even with different overrides. `PrefabTemplates` does the same for `prepareSubtree` and `loadSubtree` with a loader of your own.
 * `SubtreeStandIns` draws low-detail stand-ins for prefabs that are not loaded, built from their content with `StandInMesh`.
 * `prepareSubtree` and `prepareSceneSubtree` build a placeholder's content without attaching it.
 * Fix overlapping `loadSubtree` calls on one placeholder adding its content twice.
+* Fix a `LoadPolicy.lazy` prefab losing an override that gives it a material or other resource of the scene it is placed in.
 
 ## 0.25.1
 

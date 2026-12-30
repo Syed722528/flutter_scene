@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:scene/scene.dart';
 import 'package:scene_core/src/base/assets.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
+import 'package:scene3d/src/fscene/realize/lazy_subtree.dart';
 import 'package:scene3d/src/fscene/realize/realize.dart';
 import 'package:scene3d/src/fscene/source/source_scene_loader.dart';
 import 'package:scene3d/src/fscene/stream/prefab_templates.dart';
@@ -18,6 +19,7 @@ import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
 import 'package:scene3d/src/fscene/stream/subtree_content.dart';
 import 'package:scene3d/src/hot_reload/hot_reload_coordinator.dart';
 import 'package:scene3d/src/importer/scene_registry.dart';
+import 'package:scene3d/src/material/material.dart';
 import 'package:scene3d/src/material/unlit_material.dart';
 import 'package:scene3d/src/mesh.dart';
 import 'package:scene3d/src/node.dart';
@@ -241,6 +243,111 @@ void main() {
         contents.map((content) => _primitiveOf(content).material).toSet(),
         hasLength(1),
       );
+    });
+
+    group('given a material of the scene around it', () {
+      const outerId = LocalId(9, 1);
+
+      SceneDocument around(PrefabInstanceSpec instance) {
+        final document = SceneDocument()
+          ..addResource(MaterialResource(outerId, type: 'unlit'));
+        document
+            .createNode(name: 'own', root: true)
+            .components
+            .add(
+              ComponentSpec(
+                'mesh',
+                properties: {
+                  'geometry': ResourceRefValue(
+                    document
+                        .addResource(
+                          GeometryResource(
+                            document.newId(),
+                            procedural: CuboidGeometrySpec(
+                              extents: Vector3.all(1),
+                            ),
+                          ),
+                        )
+                        .id,
+                  ),
+                  'material': const ResourceRefValue(outerId),
+                },
+              ),
+            );
+        document.createNode(name: 'spot', root: true).instance = instance;
+        return document;
+      }
+
+      PrefabInstanceSpec painted() => PrefabInstanceSpec(
+        source: const AssetRef('box'),
+        load: LoadPolicy.lazy,
+        overrides: [
+          PropertyOverride(
+            target: _leafId,
+            path: 'components.mesh.material',
+            value: const ResourceRefValue(outerId),
+          ),
+        ],
+      );
+
+      Material leafMaterial(SubtreeContent? content) => content!
+          .nodes
+          .single
+          .children
+          .single
+          .mesh!
+          .primitives
+          .single
+          .material;
+
+      test('draws with that very material', () async {
+        final scene = realizeScene(around(painted()));
+        final content = await prepare(scene.getChildByName('spot')!);
+        final own = scene.getChildByName('own')!.mesh!.primitives.single;
+        expect(leafMaterial(content), same(own.material));
+        expect(_primitiveOf(content).material, isNot(same(own.material)));
+
+        // Another scene has its own, though the ids are the same, and the
+        // prefab is still shared.
+        final other = realizeScene(around(painted()));
+        final second = await prepare(other.getChildByName('spot')!);
+        expect(
+          leafMaterial(second),
+          same(other.getChildByName('own')!.mesh!.primitives.single.material),
+        );
+        expect(leafMaterial(second), isNot(same(own.material)));
+        final plain = await prepare(_placeholder('box'));
+        expect(_primitiveOf(plain).material, _primitiveOf(content).material);
+        expect(loader.counts, {'box': 1});
+        expect(uploads.textures, 1);
+      });
+
+      test('also inside another prefab', () async {
+        final host = SceneDocument();
+        host.createNode(name: 'outer', root: true).instance =
+            PrefabInstanceSpec(source: const AssetRef('street'));
+        final scene = realizeScene(
+          composeScene(host, resolve: (_) => around(painted())),
+        );
+        final street = scene.getChildByName('outer')!;
+        final content = await prepare(street.getChildByName('spot')!);
+        expect(
+          leafMaterial(content),
+          same(street.getChildByName('own')!.mesh!.primitives.single.material),
+        );
+      });
+
+      test('keeps nothing of the scene when it is given none', () {
+        final scene = realizeScene(
+          around(
+            PrefabInstanceSpec(
+              source: const AssetRef('box'),
+              load: LoadPolicy.lazy,
+            ),
+          ),
+        );
+        expect(outerResourcesOf(scene.getChildByName('spot')!), isNull);
+      });
     });
 
     test('ignores attachments when comparing instances', () async {

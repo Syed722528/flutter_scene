@@ -17,6 +17,7 @@
 - `NodeSpec.receivesShadows` carries whether a node's meshes receive shadows, delta-serialized and overridable on prefab instances through the `receivesShadows` path. An instance that receives takes its prefab root's.
 - `SunLightSpec.copy` creates an independent copy of a sun light spec.
 - Prefab expansion keeps a sky sun light's `contactShadows`, `contactShadowDistance`, and `angularRadius`.
+- Fix prefab expansion leaving a nested `LoadPolicy.lazy` instance with overrides that point at resource ids from before the expansion.
 
 ## 0.4.2
 

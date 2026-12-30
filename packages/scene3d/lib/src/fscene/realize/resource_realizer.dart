@@ -72,6 +72,7 @@ class ResourceRealizer {
     this.textureLoader,
     this.fmatMaterialLoader,
   }) : bundle = bundle ?? defaultAssetSource,
+       outer = null,
        _geometries = {},
        _materials = {},
        _textures = {},
@@ -86,7 +87,9 @@ class ResourceRealizer {
   /// same ids, as two compositions of one prefab with different instance
   /// overrides do. Each resource is realized once, by whichever of the two
   /// needs it first, and carries that one's document as its origin.
-  ResourceRealizer.sharing(ResourceRealizer other, this.document)
+  ///
+  /// [outer] realizes what [document] refers to but does not hold.
+  ResourceRealizer.sharing(ResourceRealizer other, this.document, {this.outer})
     : bundle = other.bundle,
       environmentLoader = other.environmentLoader,
       textureLoader = other.textureLoader,
@@ -100,6 +103,20 @@ class ResourceRealizer {
 
   /// The document whose resources are realized.
   final SceneDocument document;
+
+  /// The resources of the document around [document], for a prefab instance
+  /// that was given some of them, or null.
+  final ResourceRealizer? outer;
+
+  /// Which of the two holds resource [id]. This one when neither does.
+  ResourceRealizer _holderOf(LocalId id) {
+    final outer = this.outer;
+    return outer != null &&
+            document.resource(id) == null &&
+            outer.document.resource(id) != null
+        ? outer
+        : this;
+  }
 
   /// The asset bundle external assets and `fmat` materials load from.
   final AssetSource bundle;
@@ -224,6 +241,8 @@ class ResourceRealizer {
   /// The live geometry for resource [id], realized and memoized on first use.
   /// The result is stamped with its origin so the serializer can recover it.
   Geometry geometry(LocalId id) {
+    final holder = _holderOf(id);
+    if (!identical(holder, this)) return holder.geometry(id);
     final part = _partGeometries.remove(id);
     if (part != null) {
       for (final copy in part.copies) {
@@ -251,6 +270,11 @@ class ResourceRealizer {
         case MapValue(:final values):
           yield* _realizeReferencesIn(values.values);
         case ResourceRefValue(:final id):
+          final holder = _holderOf(id);
+          if (!identical(holder, this)) {
+            yield* holder._realizeReferencesIn([value]);
+            continue;
+          }
           switch (document.resource(id)) {
             case GeometryResource():
               yield* _realizeGeometryInSteps(id);
@@ -305,8 +329,15 @@ class ResourceRealizer {
   }
 
   /// The live material for resource [id], realized and memoized on first use.
-  Material material(LocalId id) =>
-      _materials[id] ??= tagResourceOrigin(_buildMaterial(id), document, id);
+  Material material(LocalId id) {
+    final holder = _holderOf(id);
+    if (!identical(holder, this)) return holder.material(id);
+    return _materials[id] ??= tagResourceOrigin(
+      _buildMaterial(id),
+      document,
+      id,
+    );
+  }
 
   /// Rebuilds one material while retaining already loaded texture resources.
   ///
@@ -339,11 +370,15 @@ class ResourceRealizer {
   }
 
   /// The live texture for resource [id], realized and memoized on first use.
-  gpu.Texture texture(LocalId id) => _textures[id] ??= tagResourceOrigin(
-    _buildTextureOrPlaceholder(id),
-    document,
-    id,
-  );
+  gpu.Texture texture(LocalId id) {
+    final holder = _holderOf(id);
+    if (!identical(holder, this)) return holder.texture(id);
+    return _textures[id] ??= tagResourceOrigin(
+      _buildTextureOrPlaceholder(id),
+      document,
+      id,
+    );
+  }
 
   // Builds texture [id], degrading to a placeholder (with a warning) rather
   // than failing the whole realize when the resource is malformed (the common
@@ -362,7 +397,8 @@ class ResourceRealizer {
   /// The realized look for an [EnvironmentResource] [id], or null when [id] is
   /// not an environment resource. Environments are GPU-bound and async, so they
   /// are built in [preload]; this returns the cached result.
-  EnvironmentSettings? environment(LocalId id) => _environments[id];
+  EnvironmentSettings? environment(LocalId id) =>
+      _holderOf(id)._environments[id];
 
   /// Resolves the resources that want asynchronous work (every texture, and
   /// `fmat` materials), caching them so the synchronous realize path finds

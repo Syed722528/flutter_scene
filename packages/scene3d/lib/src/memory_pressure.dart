@@ -56,9 +56,44 @@ void listenForMemoryPressure() {
 @visibleForTesting
 bool isListeningForMemoryPressure = false;
 
+/// Something to call on every report of memory pressure, whatever
+/// [releaseRenderTargetsOnMemoryPressure] says.
+///
+/// Held weakly while it listens, so whatever owns it can be dropped without
+/// a [stop], as a scene usually is.
+@internal
+class MemoryPressureListener {
+  /// Creates a listener that calls [onPressure] once it is told to [start].
+  MemoryPressureListener(this.onPressure);
+
+  static final List<WeakReference<MemoryPressureListener>> _listening = [];
+
+  /// What to call.
+  final VoidCallback onPressure;
+
+  /// Starts listening.
+  void start() {
+    stop();
+    _listening.add(WeakReference(this));
+  }
+
+  /// Stops listening.
+  void stop() => _listening.removeWhere((listener) {
+    final target = listener.target;
+    return target == null || identical(target, this);
+  });
+
+  static void _notify() {
+    for (final listener in _listening.toList()) {
+      listener.target?.onPressure();
+    }
+  }
+}
+
 /// What the host's memory-pressure signal runs.
 @visibleForTesting
 void handleMemoryPressure() {
+  MemoryPressureListener._notify();
   if (!releaseRenderTargetsOnMemoryPressure) return;
   releaseTransientRenderTargets();
 }
