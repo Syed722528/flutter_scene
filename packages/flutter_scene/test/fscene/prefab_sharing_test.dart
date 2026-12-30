@@ -6,11 +6,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter_scene/physics.dart' show Collider, ConvexHullShape;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scene/scene.dart';
 import 'package:scene_core/src/base/assets.dart';
 import 'package:scene_core/src/gpu/gpu.dart' as gpu;
 import 'package:scene3d/src/fscene/realize/lazy_subtree.dart';
+import 'package:scene3d/src/fscene/realize/physics_codecs.dart';
 import 'package:scene3d/src/fscene/realize/realize.dart';
 import 'package:scene3d/src/fscene/source/source_scene_loader.dart';
 import 'package:scene3d/src/fscene/stream/prefab_templates.dart';
@@ -347,6 +349,79 @@ void main() {
           ),
         );
         expect(outerResourcesOf(scene.getChildByName('spot')!), isNull);
+      });
+    });
+
+    group('given a collider with a mesh of the scene around it', () {
+      final points = Float32List.fromList([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+
+      // [place] puts the collider on the instance's root or on a member.
+      SceneDocument around(
+        PrefabInstanceSpec Function(PrefabInstanceSpec, ComponentSpec) place,
+      ) {
+        final document = SceneDocument();
+        final collider = ComponentSpec(
+          'collider',
+          properties: {
+            'shape': encodePhysicsShape(
+              ConvexHullShape(points: points),
+              document,
+            ),
+          },
+        );
+        document.createNode(name: 'own', root: true);
+        document.createNode(name: 'spot', root: true).instance = place(
+          PrefabInstanceSpec(
+            source: const AssetRef('box'),
+            load: LoadPolicy.lazy,
+          ),
+          collider,
+        );
+        return document;
+      }
+
+      SceneDocument onRoot() => around(
+        (spec, collider) => spec.copyWith(addedComponents: [collider]),
+      );
+
+      List<double> pointsOf(Node node) =>
+          (node.getComponent<Collider>()!.shape as ConvexHullShape).points;
+
+      test('collides with that mesh', () async {
+        final scene = realizeScene(onRoot());
+        final content = await prepare(scene.getChildByName('spot')!);
+        expect(pointsOf(content!.nodes.single), points);
+
+        final plain = await prepare(_placeholder('box'));
+        expect(plain!.nodes.single.getComponent<Collider>(), isNull);
+        expect(loader.counts, {'box': 1});
+        expect(uploads.textures, 1);
+      });
+
+      test('on a member', () async {
+        final scene = realizeScene(
+          around(
+            (spec, collider) => spec.copyWith(
+              memberComponents: [
+                MemberComponent(member: _leafId, component: collider),
+              ],
+            ),
+          ),
+        );
+        final content = await prepare(scene.getChildByName('spot')!);
+        expect(pointsOf(content!.nodes.single.children.single), points);
+      });
+
+      test('also inside another prefab', () async {
+        final host = SceneDocument();
+        host.createNode(name: 'outer', root: true).instance =
+            PrefabInstanceSpec(source: const AssetRef('street'));
+        final scene = realizeScene(
+          composeScene(host, resolve: (_) => onRoot()),
+        );
+        final street = scene.getChildByName('outer')!;
+        final content = await prepare(street.getChildByName('spot')!);
+        expect(pointsOf(content!.nodes.single), points);
       });
     });
 

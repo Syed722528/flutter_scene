@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Fix `composeScene` losing the mesh data of colliders inside prefabs.
-- Fix prefab expansion leaving a nested `LoadPolicy.lazy` instance with overrides that point at resource ids from before the expansion.
+- Fix prefab expansion leaving a nested `LoadPolicy.lazy` instance with overrides and components that point at resource or payload ids from before the expansion.
 
 ## 0.5.0
 

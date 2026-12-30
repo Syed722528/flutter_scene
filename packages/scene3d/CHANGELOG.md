@@ -42,7 +42,7 @@
 * `SubtreeStandIns` draws low-detail stand-ins for prefabs that are not loaded, built from their content with `StandInMesh`.
 * `prepareSubtree` and `prepareSceneSubtree` build a placeholder's content without attaching it.
 * Fix overlapping `loadSubtree` calls on one placeholder adding its content twice.
-* Fix a `LoadPolicy.lazy` prefab losing an override that gives it a material or other resource of the scene it is placed in.
+* Fix a `LoadPolicy.lazy` prefab losing what the scene it is placed in gives it, such as a material or a collider's mesh.
 
 ## 0.25.0
 

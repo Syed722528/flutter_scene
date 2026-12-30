@@ -6,6 +6,7 @@ import 'package:meta/meta.dart' show internal;
 import 'package:scene/scene.dart';
 import 'package:scene_core/src/base/assets.dart';
 
+import 'package:scene3d/src/fscene/realize/lazy_subtree.dart';
 import 'package:scene3d/src/fscene/realize/resource_realizer.dart';
 import 'package:scene3d/src/fscene/stream/streaming_budget.dart';
 import 'package:scene3d/src/fscene/stream/subtree_content.dart';
@@ -209,6 +210,9 @@ class _Prefab {
     if (outer != null) {
       if (budget != null && budget.isSpent) await budget.nextFrame();
       final composed = _compose(host);
+      for (final payload in payloadsGivenTo(instance, outer.document)) {
+        if (composed.payload(payload.id) == null) composed.addPayload(payload);
+      }
       return PrefabTemplate._(
         this,
         composed,

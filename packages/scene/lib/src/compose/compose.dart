@@ -268,13 +268,18 @@ void _expandInstance(
       // A nested lazy instance survives composition as a placeholder. Its
       // overrides target the lazy prefab's own id space, resolved when the
       // subtree streams in via loadSubtree, so those ids stay. What they set
-      // may refer to a resource of this prefab, which has a new id now.
+      // may refer to a resource or payload of this prefab, which has a new id
+      // now.
       final isLazy = node.instance?.load == LoadPolicy.lazy;
       final composed = _remapNode(node, remapId, keepInstance: isLazy);
       if (isLazy) {
         composed.instance = _remapInstanceResources(
           node.instance!,
-          (id) => prefab.resources.containsKey(id) ? remapId(id) : id,
+          (id) =>
+              prefab.resources.containsKey(id) ||
+                  prefab.payloads.containsKey(id)
+              ? remapId(id)
+              : id,
         );
       }
       out.addNode(composed);
